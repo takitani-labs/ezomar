@@ -4,33 +4,25 @@ Trabalho aberto na sessão longa de outubro e novembro de 2026, que foi encerrad
 porque redesenhar a conversa inteira a cada redimensionamento de janela já
 levava uns 30 segundos. Cada item diz onde parou e o que falta.
 
-## Omarchy by Exato (`exato/`, sem commit)
+## Omarchy by Exato (`exato/`)
 
-O perfil de estação de trabalho da Exato está no working tree e ainda não foi
-commitado: `exato/` (instaladores para Omarchy e para Ubuntu 26.04 com
-Hyprland, os módulos, o pacote `tmagent-bin` do Teramind e o `vm-test.sh`),
-`install/lib/exato.sh`, `install/lib/luks-trim.sh`, os testes
-`tests/exato-*.sh` e a mudança no `install/apps/77-luks-trim.sh`, que passa a
-usar o `luks_limine_edit` da biblioteca.
+O perfil de estação de trabalho da Exato (`exato/`, `install/lib/exato.sh`,
+`install/lib/luks-trim.sh`, `tests/exato-*.sh`) foi commitado em 29/11 na
+branch `exato-workstation`, que ainda não entrou na master.
 
-Os sete testes passavam e o shellcheck estava limpo. A última revisão
-adversarial achou quatro falhas no tratamento do sudoers, e a rodada de correção
-não chegou a rodar:
+As quatro falhas do sudoers que a revisão de outubro achou foram corrigidas em
+29/11, com o triad (Codex executou, Codex e Claude revisaram): rollback por
+trap em INT, TERM, HUP e saída inesperada; admin conferido com
+`sudo -l -U <admin> <comando>` para `true`, `bash` e `visudo`; recusa de
+`rootpw`, `targetpw` e `runaspw`, lidos pelo `cvtsudoers`; e recusa de
+`@include` do arquivo movido, de `@includedir` fora do `sudoers.d` e de
+caminhos com escape. A segunda revisão deixou dois pontos menores na checagem
+de reforço que lê a saída do `sudo -l` do admin: uma string de `Defaults` com
+", rootpw," dentro gera recusa desnecessária, e `Defaults>root, nobody runaspw`
+passa por ela (a varredura dos arquivos, que roda antes, pega esse caso).
 
-1. Sem `trap` com rollback se a instalação for interrompida entre mover o
-   `/etc/sudoers.d/04_<usuário>` e validar o novo admin. Pode deixar a máquina
-   sem nenhum sudo.
-2. A checagem do admin olha o texto da regra; uma regra de negação posterior
-   anula o `ALL` e a checagem passa assim mesmo. Trocar por
-   `sudo -l -U exato-admin /usr/bin/true`.
-3. `Defaults rootpw`, `targetpw` ou `runaspw` com o root travado tornam o sudo
-   inutilizável. Recusar quando algum deles estiver presente.
-4. Um `@include` explícito apontando para o arquivo movido. Recusar quando
-   houver.
-
-Depois da correção: uma revisão final, o commit e rodar `exato/vm-test.sh` na VM
-de ensaio. O disco da VM está guardado em `vm/storage`, que fica fora do git e
-do backup.
+Falta rodar `exato/vm-test.sh` na VM de ensaio. O disco da VM está guardado em
+`vm/storage`, que fica fora do git e do backup.
 
 A especificação do triad estava no scratchpad da sessão e se perdeu num reboot.
 O `exato/README.md` descreve o que foi feito.
@@ -66,13 +58,36 @@ não pedia autenticação do sistema; falta testar com o log ligado.
 
 ## herdr
 
-O `~/.local/bin/herdr` é uma cópia da 0.9.5, feita para o `herdr update`
+O `~/.local/bin/herdr` é, desde 28/11, a 0.9.5 com o patch local
+`background_tab_resize` (commit `446a50b7`, branch `lazy-background-resize` em
+`~/work/repos/references/herdr`). A 0.9.5 original está guardada em
+`~/.local/bin/herdr-0.9.5-upstream`. O modo está ligado com
+`background_tab_resize = "on_show"` em `[advanced]` no
+`~/.config/herdr/config.toml`, e o servidor foi reiniciado com
+`systemctl --user restart herdr` em 28/11; depois disso o resize ficou
+instantâneo. Não usar `herdr server live-handoff` aqui: o servidor roda como
+unit do systemd (`Type=simple`), e o handoff encerra o processo principal
+depois de passar tudo para um filho; pela leitura da unit, o systemd
+derrubaria o filho e os panes junto. Um
+`herdr update` para a próxima versão sobrescreve o patch: refazer o rebase e o
+build antes. A cópia em `~/.local/bin` foi feita para o `herdr update`
 funcionar sem sudo. Ela tem prioridade sobre o `/usr/bin/herdr` do pacote do
 Omarchy. Quando o pacote alcançar ou passar dessa versão, voltar a usá-lo com
 `ln -sf /usr/bin/herdr ~/.local/bin/herdr`.
 
-Sessões longas de agente demoram para redesenhar quando o pane muda de tamanho.
-Vale encerrar as que terminaram o trabalho.
+A lentidão no resize não vem do tamanho de uma sessão. Medido em 28/11 com 177
+panes abertos (105 com claude, 102 deles parados): o herdr entrega o resize de
+um pane isolado em 3 a 10 ms, e um claude novo redesenha em 150 a 280 ms. Mas
+quando a janela muda de tamanho, o herdr redimensiona todos os panes, inclusive
+os de abas escondidas, e todos os agentes redesenham juntos. Num resize de
+200 px, um pane de outra aba só recebeu o SIGWINCH 2,4 s depois, os claude
+gastaram 38 s de CPU somados em 4 s, e o servidor do herdr gastou 5,7 s de CPU
+(o normal é uns 0,9 s). O herdr 0.9.5 não tem opção para adiar o resize de abas
+escondidas; o patch acima acrescenta essa opção. Limites conhecidos do patch: a
+aba escondida fica com a largura antiga até ser mostrada (leituras de pane pela
+API refletem isso), e o client continua sem debounce. O issue para o upstream
+está redigido, mas não foi aberto: o CONTRIBUTING do herdr fecha PRs de contas
+fora da lista de aprovados.
 
 ## kage (aposentado)
 
