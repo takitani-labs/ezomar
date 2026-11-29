@@ -1,0 +1,49 @@
+#!/usr/bin/env bash
+
+# shellcheck disable=SC2034,SC2154
+
+# Definição lida pelo makepkg: flags estritas só nas funções para não alterar
+# o shell do makepkg durante --printsrcinfo.
+# Reempacota o .deb Ubuntu24 sem modificar o payload proprietário.
+# pkgrel=2 mantém eBPF (linux-omarchy precisa de BPF LSM e BTF); o módulo Ubuntu
+# pré-compilado não serve para o kernel Arch. Nenhum tenant pertence ao pacote.
+pkgname=tmagent-bin
+pkgver=26.30.496
+pkgrel=2
+pkgdesc="Agente Teramind (build Ubuntu reempacotado, rastreamento eBPF)"
+arch=('x86_64')
+url="https://www.teramind.co"
+license=('LicenseRef-Teramind')
+depends=('iptables' 'iproute2' 'curl' 'gnupg' 'bash' 'p11-kit' 'ca-certificates-utils' 'openssl')
+options=('!strip' '!debug')
+install=tmagent.install
+# O payload não traz libselinux.so.1; usa a versão Ubuntu junto às bibliotecas
+# privadas para não depender de um pacote Arch inexistente. Hashes fixam os dois
+# artefatos. O admin fornece o primeiro localmente, sem URL nem tenant público.
+source=("tmagent_${pkgver}_ubuntu24_amd64.deb"
+        "https://archive.ubuntu.com/ubuntu/pool/main/libs/libselinux/libselinux1_3.5-2ubuntu2_amd64.deb")
+sha256sums=('c6dbc8e7cbecc988b150c47adadf641a13f7bc38b2fdbb600a67eedb9ed4fadf'
+            'c0fe6dfac61d458f3e65c4a2bf6a920030a97d2429e33d0b405a8c4a63ef2864')
+noextract=("tmagent_${pkgver}_ubuntu24_amd64.deb" "libselinux1_3.5-2ubuntu2_amd64.deb")
+
+prepare() {
+  set -euo pipefail
+  rm -rf deb && mkdir deb
+  bsdtar -xf "tmagent_${pkgver}_ubuntu24_amd64.deb" -C deb data.tar.xz
+  rm -rf selinux && mkdir selinux
+  bsdtar -xf libselinux1_3.5-2ubuntu2_amd64.deb -C selinux data.tar.zst
+  bsdtar -xf selinux/data.tar.zst -C selinux
+}
+
+package() {
+  set -euo pipefail
+  bsdtar -xf deb/data.tar.xz -C "$pkgdir"
+
+  # Remove resíduos de compilação que o agente não usa.
+  rm -rf "$pkgdir"/usr/include "$pkgdir"/usr/lib/cmake "$pkgdir"/usr/lib/*.a
+
+  install -m644 selinux/usr/lib/x86_64-linux-gnu/libselinux.so.1 "$pkgdir"/usr/share/tmagent/lib/
+
+  # O auto-updater usa dpkg; atualizações Arch exigem um novo build validado.
+  rm -f "$pkgdir"/usr/lib/systemd/system/tmagent-updater.{service,timer}
+}

@@ -1,0 +1,7 @@
+# Artefatos privados ou gerados não pertencem ao repositório público.
+*.deb
+*.rpm
+*.pkg.tar.*
+install.env
+src/
+pkg/

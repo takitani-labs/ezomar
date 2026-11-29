@@ -29,6 +29,8 @@ set -euo pipefail
 # Botão:
 #   EZOMAR_LUKS_TRIM=false   não mexe
 
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+
 say() { echo "[ezomar][luks-trim] $*"; }
 
 if [ "${EZOMAR_LUKS_TRIM:-true}" = false ]; then
@@ -67,7 +69,8 @@ if [ "$boot" = no ]; then
     exit 1
   fi
   sudo cp "$conf" "$conf.bak-trim"
-  sudo sed -i "s/\(cryptdevice=[^ :]*:${name}\)\([ \"]\)/\1:allow-discards\2/" "$conf"
+  sudo bash -c '. "$1"; luks_limine_edit "$2" "$3"' _ \
+    "$SCRIPT_DIR/../lib/luks-trim.sh" "$conf" "$name"
   sudo limine-update
   say "Boot: allow-discards no cryptdevice= (backup em $conf.bak-trim)."
 fi

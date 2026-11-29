@@ -1,0 +1,82 @@
+# O pacman carrega este arquivo no próprio bash: não altera suas opções de shell.
+# Falhas são tratadas pelos hooks, sem abortar a transação de pacotes.
+
+# CERT_DIR em deploy.sh: somente quick-web-proxy.cer é a CA do proxy web.
+# As chaves quick-web-proxy.key e kek.pem nunca entram no trust store.
+_tmagent_ca() {
+  local action=$1 cert=${2:-${EXATO_ROOT:-}/var/lib/tmagent/certs/quick-web-proxy.cer}
+  if [ -f "$cert" ]; then
+    if trust anchor "$action" "$cert" && update-ca-trust extract; then
+      echo '[exato][tmagent] CA atualizada no trust store do Arch.'
+    else
+      echo '[exato][tmagent] Falha ao atualizar a CA; confira o trust store localmente.'
+      return 1
+    fi
+  else
+    echo '[exato][tmagent] CA ainda ausente; conferir após login e reexecutar a instalação do pacote.'
+  fi
+}
+_tmagent_log() {
+  local log="${EXATO_ROOT:-}/var/log/tmagent-install.log"
+  # O fornecedor imprime dados privados; só root pode ler o diagnóstico.
+  (umask 077; : >>"$log") && chmod 600 "$log"
+}
+_deploy() {
+  # EXATO_ROOT só é usado nos testes; o runner recusa esse override.
+  local env_file="${EXATO_ROOT:-}/etc/tmagent/install.env"
+  local log="${EXATO_ROOT:-}/var/log/tmagent-install.log"
+  local TMINSTANCE=${TMINSTANCE:-} TMROUTER=${TMROUTER:-}
+  local args=(--auto-bpf --file-tracker-backend ebpf)
+  # O módulo fornece o tenant desejado por ambiente antes de gravar install.env.
+  # Instalações manuais do pacote continuam usando o último ambiente confirmado.
+  if [ -z "$TMINSTANCE" ] && [ -r "$env_file" ]; then
+    # shellcheck disable=SC1090
+    . "$env_file" || return 1
+  fi
+  if [ -z "$TMINSTANCE" ]; then
+    echo '[exato][tmagent] Instância ausente; registro pendente.'
+    return 1
+  fi
+  args+=(--instance "$TMINSTANCE")
+  if [ -n "$TMROUTER" ]; then args+=(--router "$TMROUTER"); fi
+  if ! _tmagent_log; then
+    echo '[exato][tmagent] Não foi possível preparar o log privado.'
+    return 1
+  fi
+  if PACKAGE_MODE=installed TMINSTANCE="$TMINSTANCE" TMROUTER="$TMROUTER" \
+      "${EXATO_ROOT:-}/usr/share/tmagent/deploy.sh" "$1" "${args[@]}" >>"$log" 2>&1; then
+    # Sinaliza ao módulo que o hook já fez o deploy, sem expor o tenant.
+    if [ -n "${EXATO_TERAMIND_DEPLOY_RESULT:-}" ]; then
+      (umask 077; printf 'success\n' >"$EXATO_TERAMIND_DEPLOY_RESULT") || return 1
+    fi
+    echo '[exato][tmagent] Agente configurado; instância omitida.'
+  else
+    echo '[exato][tmagent] deploy.sh falhou; confira o log privado localmente.'
+    return 1
+  fi
+}
+post_install() {
+  if _deploy --install; then _tmagent_ca --store || true; fi
+  return 0
+}
+post_upgrade() {
+  if _deploy --upgrade; then _tmagent_ca --store || true; fi
+  systemctl daemon-reload || true
+  return 0
+}
+pre_remove() {
+  local log="${EXATO_ROOT:-}/var/log/tmagent-install.log"
+  # Remove a âncora antes que o desinstalador elimine o certificado original.
+  _tmagent_ca --remove || true
+  if _tmagent_log; then
+    PACKAGE_MODE=installed "${EXATO_ROOT:-}/usr/share/tmagent/deploy.sh" --uninstall >>"$log" 2>&1 || true
+  else
+    echo '[exato][tmagent] Log privado indisponível; desinstalação do fornecedor pendente.'
+  fi
+  return 0
+}
+post_remove() {
+  rm -f /usr/share/tmagent/update_channel /usr/share/tmagent/last_command_id || true
+  systemctl daemon-reload || true
+  return 0
+}
