@@ -7,8 +7,7 @@ levava uns 30 segundos. Cada item diz onde parou e o que falta.
 ## Omarchy by Exato (`exato/`)
 
 O perfil de estação de trabalho da Exato (`exato/`, `install/lib/exato.sh`,
-`install/lib/luks-trim.sh`, `tests/exato-*.sh`) foi commitado em 29/11 na
-branch `exato-workstation`, que ainda não entrou na master.
+`install/lib/luks-trim.sh`, `tests/exato-*.sh`) entrou na master em 30/11.
 
 As quatro falhas do sudoers que a revisão de outubro achou foram corrigidas em
 29/11, com o triad (Codex executou, Codex e Claude revisaram): rollback por
