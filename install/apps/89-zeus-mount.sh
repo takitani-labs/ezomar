@@ -91,4 +91,18 @@ for s in "${SHARES[@]}"; do
   sudo systemctl start "$(systemd-escape -p --suffix=automount "$MNT_DIR/$name")"
 done
 
+# Com o gvfs os shares apareciam sozinhos na lateral do gerenciador de arquivos.
+# Montagens de kernel com automount ficam desmontadas quando paradas e não
+# aparecem lá; um favorito do GTK por share devolve os atalhos (o Nautilus e o
+# flea leem o mesmo arquivo). Entrar no favorito dispara o automount.
+BOOKMARKS="$HOME/.config/gtk-3.0/bookmarks"
+mkdir -p "$(dirname -- "$BOOKMARKS")"
+for s in "${SHARES[@]}"; do
+  name="$(echo "$s" | tr '[:upper:]' '[:lower:]')"
+  if ! grep -qs "^file://$HOME/mnt/zeus/$name\( \|$\)" "$BOOKMARKS"; then
+    printf 'file://%s/mnt/zeus/%s ZEUS %s\n' "$HOME" "$name" "$s" >>"$BOOKMARKS"
+    say "Favorito ZEUS $s adicionado ao gerenciador de arquivos."
+  fi
+done
+
 "$BIN_DIR/zeus-mount"
