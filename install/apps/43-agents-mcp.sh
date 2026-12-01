@@ -13,7 +13,8 @@ set -euo pipefail
 # `mcp add` que escreve no lugar certo. Aqui só conferimos antes se já existe,
 # para o módulo poder rodar de novo sem duplicar nada. CLI ausente é pulada.
 #
-# Fora daqui, por falta de comando de MCP: Muse e o Kimi Code CLI.
+# Fora daqui, por falta de comando de MCP: Muse. O Kimi Code também não tem
+# `mcp add`, mas lê $KIMI_CODE_HOME/mcp.json, que é editado direto no fim.
 
 say() { echo "[ezomar][agents-mcp] $*"; }
 
@@ -100,3 +101,30 @@ if have opencode; then
     say "opencode: registrado."
   fi
 fi
+
+# Kimi Code: sem `mcp add`; lê $KIMI_CODE_HOME/mcp.json, e cada conta em
+# ~/.kimi-code-profiles é um KIMI_CODE_HOME próprio. Acrescenta só a entrada
+# que falta e preserva o resto do arquivo.
+for home in "$HOME/.kimi-code" "$HOME"/.kimi-code-profiles/*/; do
+  home="${home%/}"
+  [ -d "$home" ] || continue
+  label="kimi ($(basename "$home"))"
+  file="$home/mcp.json"
+  if jq -e --arg n "$NAME" '.mcpServers[$n]' "$file" >/dev/null 2>&1; then
+    say "$label: já registrado."
+    continue
+  fi
+  [ -s "$file" ] || echo '{}' >"$file"
+  tmp="$(mktemp "$file.XXXXXX")"
+  # Os argumentos vão como array JSON: passados soltos, o -y do npx seria lido
+  # como opção do jq.
+  args_json="$(printf '%s\n' "${SERVER[@]:1}" | jq -R . | jq -s .)"
+  if jq --arg n "$NAME" --arg cmd "${SERVER[0]}" --argjson args "$args_json" \
+      '.mcpServers[$n] = {command: $cmd, args: $args}' "$file" >"$tmp"; then
+    chmod 600 "$tmp" && mv -f -- "$tmp" "$file"
+    say "$label: registrado."
+  else
+    rm -f -- "$tmp"
+    say "$label: mcp.json inválido; corrija à mão." >&2
+  fi
+done
