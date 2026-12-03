@@ -12,7 +12,8 @@
     "Placeholders: {WT} worktree, {EFFORT}, {MODEL}, {PROMPT}, {OUT} arquivo com a última mensagem. $HOME é expandido.",
     "trust: codex-inline (o override de projects já está nos args), kimi-file (o tropa grava o arquivo de confiança da worktree antes de abrir) ou grok-folders (o tropa acrescenta a raiz do repositório principal em ~/.grok/trusted_folders.toml, uma vez por repositório).",
     "guard: wrappers (dotnet, git, mise e os de recusa) na frente do PATH e as variáveis de guard.env em todo passo de dinossauro. Não é sandbox; é a segunda camada atrás da spec. guard: false num dinossauro tira a guarda só dele; TROPA_GUARD=0 tira de todos.",
-    "exit: como sair do TUI com elegância (keys via agent send-keys, ou text + enter via pane send-text)."
+    "exit: como sair do TUI com elegância (keys via agent send-keys, ou text + enter via pane send-text).",
+    "trust agy-settings: o agy pede confiança em toda pasta nova no modo interativo; os args do tui passam --settings com trustedWorkspaces só para a sessão (nunca gravado no settings.json do Andre). O headless (-p) não pergunta."
   ],
   "guard": {
     "enabled": true,
@@ -421,12 +422,12 @@
     },
     "muse": {
       "enabled": true,
-      "provider": "Meta Muse Code (sem tipo de agente no herdr 0.8.2)",
+      "provider": "Meta Muse Code",
       "account": "muse",
       "tier": "leve",
       "cross_required": true,
       "agent_prefix": "ptero",
-      "kind": null,
+      "kind": "muse",
       "auth": "$HOME/.config/muse/auth.json",
       "usage": null,
       "model": "muse-spark-1.3-contributor",
@@ -436,8 +437,18 @@
         "max": "xhigh",
         "max_safe": "high"
       },
-      "env": {},
-      "tui": null,
+      "env": {
+        "MUSE_EXPERIMENTAL_FOREIGN_PERSONAL_CONTEXT_KILL": "1"
+      },
+      "tui": {
+        "args": [
+          "--model",
+          "{MODEL}",
+          "--reasoning-effort",
+          "{EFFORT}",
+          "--yolo"
+        ]
+      },
       "headless": {
         "bin": "$HOME/.local/bin/muse",
         "args": [
@@ -453,7 +464,13 @@
         ]
       },
       "trust": null,
-      "exit": null
+      "exit": {
+        "keys": [
+          "ctrl+c",
+          "ctrl+c"
+        ]
+      },
+      "note": "Medido em 03/12/2026 (Muse 1.4.25, herdr 0.9.5). O TUI recusa --no-foreign-personal-context; sem ele o Muse carrega as skills e as regras pessoais do Claude do Andre (deploy, sync-uat e afins). A variável MUSE_EXPERIMENTAL_FOREIGN_PERSONAL_CONTEXT_KILL=1 corta as duas coisas no TUI e no headless; o headless mantém a flag também. Teste: sem a variável o modelo disse ver tropadobolsonaro e regras que citam o Andre; com ela, nenhuma das duas. Os -c context.foreign_personal_* são aceitos mas não mudam nada."
     },
     "gemini": {
       "enabled": true,
@@ -502,6 +519,58 @@
         ]
       },
       "trust": null,
+      "exit": {
+        "keys": [
+          "ctrl+c",
+          "ctrl+c"
+        ]
+      }
+    },
+    "agy": {
+      "enabled": true,
+      "provider": "Google AI Ultra, Antigravity CLI (agy)",
+      "account": "antigravity-ultra",
+      "tier": "medio",
+      "cross_required": true,
+      "agent_prefix": "agyssauro",
+      "kind": "agy",
+      "auth": "$HOME/.gemini/antigravity-cli/settings.json",
+      "usage": "ezomar-ai-usagebar-antigravity.json",
+      "model": "gemini-4-neon",
+      "note": "Medido em 03/12/2026 (agy 1.5.23). O modelo vai sem sufixo de esforço e o nível vai em --effort; o Gemini 4 aceita low, medium, high e xhigh (max dá erro). Nunca claude-* nem gemini-pro-orchestrator-*: o primeiro é Claude, o segundo delega a subagentes. Cruzada obrigatória até um teste lado a lado mostrar o nível real do modelo. O agy não guarda credencial em arquivo (chaveiro): o auth só prova que ele está instalado; o login aparece no smoke.",
+      "effort": {
+        "exec": "high",
+        "hard": "xhigh",
+        "max": "xhigh",
+        "max_safe": "high"
+      },
+      "env": {},
+      "tui": {
+        "args": [
+          "--model",
+          "{MODEL}",
+          "--effort",
+          "{EFFORT}",
+          "--dangerously-skip-permissions",
+          "--settings",
+          "{\"trustedWorkspaces\":[\"{WT}\"]}"
+        ]
+      },
+      "headless": {
+        "bin": "agy",
+        "args": [
+          "-p",
+          "{PROMPT}",
+          "--model",
+          "{MODEL}",
+          "--effort",
+          "{EFFORT}",
+          "--dangerously-skip-permissions",
+          "--output-format",
+          "json"
+        ]
+      },
+      "trust": "agy-settings",
       "exit": {
         "keys": [
           "ctrl+c",
