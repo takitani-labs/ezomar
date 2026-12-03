@@ -88,6 +88,9 @@ exclude_patterns:
   # `dotnet restore`. Sao 7,4 GB e nenhum byte deles e trabalho de ninguem.
   - /home/opik/.local/share/mise
   - /home/opik/.local/share/NuGet
+  # Marcadores que o sandbox do Grok cria com permissao 000. Nao tem nada dentro,
+  # e o borg, sem conseguir abrir, sai com 105 e derruba o backup inteiro.
+  - /home/opik/.grok/sandbox-blocked.*
   # Clones de repositorio dos outros. Medido em 09/09/2026: dos 42 ali, 38 estavam
   # identicos ao remoto. O que se perde ao excluir e um `git clone`, e o que se
   # ganha sao 20 GB e 206 mil arquivos em toda execucao.
