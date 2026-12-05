@@ -44,7 +44,15 @@ set -euo pipefail
 # '&' sairia corrompido.
 shopt -u patsub_replacement 2>/dev/null || true
 
-VERSION="0.2.0"
+# Recusa antes de consultar configuração ou estado, inclusive para comandos inválidos.
+if [ -n "${TROPA_LANE:-}" ]; then
+  case "${1:-help}" in
+    version | --version | help | -h | --help) ;;
+    *) printf 'tropa: lane %s recusada: quem roda tropa é o orquestrador, não uma lane.\n' "$TROPA_LANE" >&2; exit 70 ;;
+  esac
+fi
+
+VERSION="0.3.0"
 HERDR="${TROPA_HERDR_BIN:-herdr}"
 STATE_ROOT="${TROPA_STATE_ROOT:-${XDG_STATE_HOME:-$HOME/.local/state}/tropa}"
 CONF_DIR="${TROPA_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/tropa}"
@@ -535,6 +543,7 @@ run_real mise "$@"
 EOF
 )"
 
+  guard_write tropa 'refuse "quem roda tropa é o orquestrador, não uma lane"'
   while IFS= read -r name; do
     [ -n "$name" ] || continue
     [[ "$name" =~ ^[A-Za-z0-9._-]+$ ]] || continue
@@ -542,16 +551,41 @@ EOF
   done < <(jq -r '.guard.refuse // [] | .[]' "$ROSTER")
 }
 
-# guard_export_line: o export que o painel do agente roda antes do `agent
-# start`, mais uma marca para esperar ($((1+1)) só vira 2 quando executa, então
-# o texto digitado não casa com a espera).
-guard_export_line() {
-  local kv line
-  line="export PATH=$(printf '%q' "$GUARD_DIR"):\"\$PATH\""
-  while IFS= read -r -d '' kv; do
-    line+=" ${kv%%=*}=$(printf '%q' "${kv#*=}")"
-  done < <(guard_env)
-  printf '%s; echo TROPA_GUARD_$((1+1))K' "$line"
+# A troca atômica impede que o painel leia uma guarda parcial.
+guard_write_env() { # <arquivo> <lane> <guarda ativa>
+  local file="$1" lane="$2" guarded="$3" tmp kv
+  tmp="$(mktemp "${file}.XXXXXX")" || return 1
+  if ! chmod 0600 "$tmp" || ! (
+    if [ "$guarded" = true ]; then
+      printf 'export PATH=%q:"$PATH"\n' "$GUARD_DIR" || exit 1
+      while IFS= read -r -d '' kv; do
+        printf 'export %s=%q\n' "${kv%%=*}" "${kv#*=}" || exit 1
+      done < <(guard_env)
+    fi
+    printf 'export TROPA_LANE=%q\n' "$lane" || exit 1
+  ) >"$tmp" || ! mv -fT -- "$tmp" "$file"; then
+    rm -f -- "$tmp"
+    return 1
+  fi
+}
+
+# A expressão digitada não casa com a espera; cada passo tem sua própria marca.
+guard_export_line() { # <arquivo> <número>
+  printf '. %q && clear && echo TROPA_GUARD_$((%s+1))K' "$1" "$2"
+}
+
+# A marca pode chegar antes de o shell voltar ao prompt. Só esse erro merece
+# nova tentativa; HOUT conserva a última resposta para o caminho de bloqueio.
+agent_start_retry() {
+  local deadline now_ms budget_ms
+  budget_ms="$(awk -v s="${TROPA_PANE_BUSY_RETRY_S:-15}" 'BEGIN {printf "%.0f", s * 1000}')"
+  deadline=$(( $(date +%s%3N) + budget_ms ))
+  while ! hcall agent start "$@"; do
+    [ "$(herr)" = agent_pane_busy ] || return 1
+    now_ms="$(date +%s%3N)"
+    [ "$now_ms" -lt "$deadline" ] || return 1
+    sleep 0.1
+  done
 }
 
 # ---------------------------------------------------------------- vagas e contas
@@ -651,6 +685,7 @@ launch_session() {
   fi
 
   mapfile -d '' -t envs < <(dino_env "$L_DINO")
+  envs+=("TROPA_LANE=$L_RUN/$L_TASK/$L_STEP")
   ensure_env_dirs "${envs[@]}"
   if guard_on "$L_DINO"; then
     guard=true
@@ -661,7 +696,7 @@ launch_session() {
 
   if [ "$mode" != headless ]; then
     if [ -n "${L_REUSE_PANE:-}" ]; then
-      # Painel reaproveitado: o shell dele já recebeu a guarda no passo anterior.
+      # O painel reaproveitado recebe o arquivo do passo novo antes do agent start.
       tab="$L_REUSE_TAB"
       pane="$L_REUSE_PANE"
     else
@@ -670,16 +705,24 @@ launch_session() {
         || die "tab create falhou: $(herr_msg)"
       tab="$(jq -r '.result.tab.tab_id' <<<"$HOUT")"
       pane="$(jq -r '.result.root_pane.pane_id' <<<"$HOUT")"
-      # A guarda entra pelo shell do painel, depois do zshrc: um --env PATH
-      # seria reordenado pela ativação do mise. No modo pane ela vai no runner.
-      if [ "$mode" = agent ] && [ "$guard" = true ]; then
-        if ! hcall pane run "$pane" "$(guard_export_line)" \
-          || ! hcall pane wait-output "$pane" --match TROPA_GUARD_2K --timeout 15000; then
-          local gerr
-          gerr="$(herr_msg)"
-          hcall tab close "$tab" || true
-          die "a guarda não confirmou no painel $pane ($gerr); a aba foi fechada e nada foi aberto"
+    fi
+    # A guarda entra pelo shell do painel, depois do zshrc: um --env PATH
+    # seria reordenado pela ativação do mise. No modo pane ela vai no runner.
+    if [ "$mode" = agent ] && { [ "$guard" = true ] || [ -n "${L_REUSE_PANE:-}" ]; }; then
+      local gerr="" guard_file="$L_DIR/$L_STEP-env.sh" guard_n="1$RANDOM$RANDOM"
+      if ! guard_write_env "$guard_file" "$L_RUN/$L_TASK/$L_STEP" "$guard"; then
+        gerr="não foi possível gravar o arquivo da guarda"
+      elif ! hcall pane run "$pane" "$(guard_export_line "$guard_file" "$guard_n")" \
+        || ! hcall pane wait-output "$pane" --match "TROPA_GUARD_$((guard_n+1))K" --timeout "${TROPA_GUARD_TIMEOUT_MS:-15000}"; then
+        gerr="$(herr_msg)"
+      fi
+      if [ -n "$gerr" ]; then
+        # A aba reaproveitada guarda o histórico da sessão anterior.
+        if [ -n "${L_REUSE_PANE:-}" ]; then
+          die "a guarda não confirmou no painel $pane ($gerr); nada foi aberto"
         fi
+        hcall tab close "$tab" || true
+        die "a guarda não confirmou no painel $pane ($gerr); a aba foi fechada e nada foi aberto"
       fi
     fi
     hcall pane report-metadata "$pane" --source tropa --title "$(nick "$L_DINO"): $L_STEP" \
@@ -689,7 +732,7 @@ launch_session() {
   if [ "$mode" = agent ]; then
     agent="$(agent_name "$L_DINO" "$L_RUN" "$L_IDX" "$L_STEP")"
     mapfile -d '' -t args < <(dino_args "$L_DINO" tui)
-    if ! hcall agent start "$agent" --kind "$kind" --pane "$pane" --timeout 60000 -- "${args[@]}"; then
+    if ! agent_start_retry "$agent" --kind "$kind" --pane "$pane" --timeout 60000 -- "${args[@]}"; then
       err="$(herr)"
       warn "agent start $agent: $(herr_msg). Leia a tela (tropa read $L_RUN $L_TASK), responda e rode: tropa unblock $L_RUN $L_TASK"
       status=blocked sent=false
@@ -1045,6 +1088,9 @@ cmd_fix() {
   fi
   if [ -n "${agent:-}" ] && uses_herdr "$run" && hcall agent get "$agent" \
     && [ "$(jq -r '.result.agent.agent_status // "unknown"' <<<"$HOUT")" != unknown ]; then
+    # Um processo já aberto conserva o TROPA_LANE da execução original: não
+    # existe export no shell que altere o ambiente dele. A trava continua ativa
+    # na correção da mesma sessão; só um novo agent start recebe outro passo.
     local status=running sent=true err="" promptf="$dir/$step-prompt.txt"
     printf '%s\n' "$prompt" >"$promptf"
     if ! hcall agent prompt "$agent" "$prompt" --wait --until working --until "done" --until blocked --timeout 120000; then
@@ -1942,7 +1988,7 @@ cmd_smoke() {
   fi
   bin="$(expand "$(rget "$dino" '.headless.bin')")"
   started=$SECONDS
-  (cd -- "$dir" && env "${gpath[@]}" "${genv[@]}" "${envs[@]}" timeout "${TROPA_SMOKE_TIMEOUT:-300}" "$bin" "${args[@]}" </dev/null >"$log" 2>&1) || rc=$?
+  (cd -- "$dir" && env "${gpath[@]}" "${genv[@]}" "${envs[@]}" "TROPA_LANE=smoke/$dino/smoke" timeout "${TROPA_SMOKE_TIMEOUT:-300}" "$bin" "${args[@]}" </dev/null >"$log" 2>&1) || rc=$?
   if [ "$rc" = 0 ] && answer_ok "$log" "$X_OUT"; then ok=true; fi
   rm -rf -- "$dir"
   jq -n --arg d "$dino" --arg e "$X_EFFORT" --argjson rc "$rc" --argjson ok "$ok" \

@@ -13,7 +13,7 @@ set -euo pipefail
 #
 # O SKILL.md vem do chezmoi, como os outros skills: o skills/ de cada perfil do
 # Claude é um symlink para ~/.claude/skills, então um skill novo vale para todos
-# os perfis de uma vez. Este módulo cuida só do binário e da configuração.
+# os perfis de uma vez. Este módulo também espelha o skill para outros agentes.
 #
 # roster.json (quem entra em campo, com que modelo e esforço) e memes.json (os
 # rótulos e as falas) vão para ~/.config/tropa e são feitos para editar. Por
@@ -89,6 +89,56 @@ install_config() {
 }
 install_config roster.json
 install_config memes.json
+
+# Só cópias identificadas pertencem ao módulo; skills locais ficam intactos.
+mirror_skill() {
+  local src="$HOME/.claude/skills/tropadobolsonaro" marker=.synced-from-ezomar-tropa
+  local root dst real
+  local -a roots=()
+  local -A seen=()
+  if [ ! -d "$src" ]; then
+    say "Skill fonte ausente: $src; espelhamento ignorado."
+    return 0
+  fi
+  # shared guarda configuração comum; auth.json identifica os perfis de agente.
+  for root in "$HOME"/.codex-profiles/*; do
+    [ -f "$root/auth.json" ] && roots+=("$root")
+  done
+  if [ -d "$HOME/.codex" ]; then
+    roots+=("$(realpath -- "$HOME/.codex")")
+  fi
+  roots+=("$HOME/.gemini" "$HOME/.kimi-code" "$HOME"/.kimi-code-profiles/*)
+  for root in "${roots[@]}"; do
+    dst="$root/skills/tropadobolsonaro"
+    if [ ! -d "$root" ]; then
+      say "Skill ignorado: $dst (agente ausente)."
+      continue
+    fi
+    # Mesmo com marcador no alvo, o link pertence a quem o criou.
+    if [ -L "$dst" ]; then
+      say "Aviso: skill ignorado: $dst (link simbólico preservado)."
+      continue
+    fi
+    real="$(realpath -m -- "$dst")"
+    if [ -n "${seen[$real]:-}" ]; then
+      say "Skill ignorado: $dst (destino já processado)."
+      continue
+    fi
+    seen[$real]=1
+    if { [ -e "$dst" ] || [ -L "$dst" ]; } && [ ! -f "$dst/$marker" ]; then
+      say "Aviso: skill ignorado: $dst (sem marcador, edição local preservada)."
+    elif [ -d "$dst" ] && diff -rq --exclude="$marker" "$src" "$dst" >/dev/null; then
+      say "Skill inalterado: $dst."
+    else
+      mkdir -p -- "$root/skills"
+      rm -rf -- "$dst"
+      cp -a -- "$src/." "$dst"
+      touch "$dst/$marker"
+      say "Skill copiado: $dst."
+    fi
+  done
+}
+mirror_skill
 
 if ! command -v herdr >/dev/null 2>&1; then
   say "herdr ausente: até o módulo 56 instalar, o tropa só roda com 'tropa up <run> --repo <caminho> --headless'."

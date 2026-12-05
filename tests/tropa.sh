@@ -4,7 +4,7 @@ set -euo pipefail
 # Ensaia o tropa inteiro contra um herdr falso, sem abrir agente de verdade:
 # workspace e abas, a conta certa em cada aba (CODEX_HOME, KIMI_CODE_HOME), o
 # override de confiança do Codex, o arquivo de confiança do Kimi, o passo
-# headless do Muse dentro de um painel, a revisão que acusa quem mexe na
+# interativo do Muse e os runners com roster de teste, a revisão que acusa quem mexe na
 # worktree e a desmobilização que só apaga o que já entrou no master. Também
 # cobre a guarda (wrappers que recusam push, commit e `dotnet test` sem filtro),
 # o passo travado que volta com `unblock`, vagas e conta ocupada, o runner que
@@ -12,7 +12,7 @@ set -euo pipefail
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 TPL="$ROOT/install/templates/tropa"
-TMP="$(mktemp -d)"
+TMP="$(mktemp -d "$ROOT/.tropa-test.XXXXXX")"
 cleanup() { rm -rf -- "$TMP"; }
 trap cleanup EXIT
 
@@ -23,13 +23,16 @@ export GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@t GIT_COMMITTER_NAME=t GIT_COMMITTER
 export XDG_STATE_HOME="$HOME/.local/state" XDG_CONFIG_HOME="$HOME/.config"
 export TROPA_ROSTER="$TPL/roster.json" TROPA_MEMES="$TPL/memes.json"
 export TROPA_USAGE_DIR="$TMP/usage" TROPA_POLL_SECONDS=1 TROPA_EXIT_GRACE=0 TROPA_KEY_DELAY=0
-export TROPA_NO_BOARD=1 HERDR_ENV=1
+export TROPA_NO_BOARD=1 HERDR_ENV=1 TROPA_PANE_BUSY_RETRY_S=0.3 TROPA_GUARD_TIMEOUT_MS=50
 export HERDR_LOG="$TMP/herdr.log" FAKE_DIR="$TMP/fake"
 mkdir -p "$HOME/.local/bin" "$FAKE_DIR" "$TROPA_USAGE_DIR" "$TMP/bin"
 TROPA="$TPL/tropa"
 # dotnet falso atrás da guarda: o que passar pelo wrapper chega aqui
 printf '#!/usr/bin/env bash\necho fake-dotnet "$@"\n' >"$TMP/bin/dotnet"
 chmod +x "$TMP/bin/dotnet"
+# clear não precisa de um terminal real no herdr falso.
+printf '#!/usr/bin/env bash\nexit 0\n' >"$TMP/bin/clear"
+chmod +x "$TMP/bin/clear"
 export PATH="$TMP/bin:$PATH"
 
 # --- herdr falso: registra a chamada e devolve o JSON nos caminhos que o tropa lê
@@ -47,21 +50,45 @@ case "$1 $2" in
   "workspace create") echo '{"result":{"workspace":{"workspace_id":"wT"},"tab":{"tab_id":"wT:t1"},"root_pane":{"pane_id":"wT:p1"}}}' ;;
   "tab create") echo "{\"result\":{\"tab\":{\"tab_id\":\"wT:t$n\"},\"root_pane\":{\"pane_id\":\"wT:p$n\"}}}" ;;
   "agent start")
+    if [ -n "${FAKE_BUSY:-}" ]; then
+      if [ "$FAKE_BUSY" = always ] || [ ! -e "$FAKE_DIR/busy-once" ]; then
+        touch "$FAKE_DIR/busy-once"
+        herr agent_pane_busy "shell ainda ocupado"
+      fi
+    fi
     if [ -n "${FAKE_FAIL_START:-}" ]; then herr agent_not_ready "agent $3 blocked during startup"; fi
     echo "{\"result\":{\"agent\":{\"name\":\"$3\",\"agent_status\":\"idle\"}}}" ;;
   "agent prompt")
     if [ -n "${FAKE_FAIL_PROMPT:-}" ]; then herr agent_prompt_stalled "no change in 5s"; fi
     echo "{\"result\":{\"agent\":{\"name\":\"$3\",\"agent_status\":\"working\",\"agent_session\":{\"value\":\"sess-$n\"}}}}" ;;
   "agent get")
+    if [ "${FAKE_AGENT_GONE:-}" = 1 ]; then herr agent_not_found "agente saiu"; fi
     if [ "$3" = ghost ]; then herr agent_not_found "agent target ghost not found"; fi
     echo "{\"result\":{\"agent\":{\"name\":\"$3\",\"agent_status\":\"${FAKE_AGENT_STATUS:-done}\"}}}" ;;
   "agent read") echo "tela de $3" ;;
   "pane get") echo '{"result":{"pane":{"pane_id":"x"}}}' ;;
   "pane run")
     shift 3
+    if [[ "$*" == ". "* ]]; then
+      if [ "${FAKE_SOURCE_FAIL:-}" = 1 ]; then
+        # O transporte aceita a linha, mas o arquivo some antes do source.
+        file="${*#'. '}"
+        file="${file%% &&*}"
+        rm -- "$file"
+      else
+        : >"$FAKE_DIR/guard-output"
+      fi
+      bash -c "$*" >>"$FAKE_DIR/guard-output" 2>&1 || true
+      echo
+      exit 0
+    fi
     # o placar roda para sempre; o passo do painel pode ser segurado
     case "$*" in *" board "*) ;; *) [ -n "${FAKE_PANE_NORUN:-}" ] || bash -c "$*" >/dev/null 2>&1 ;; esac
     echo ;;
+  "pane wait-output")
+    match="$5"
+    grep -qxF -- "$match" "$FAKE_DIR/guard-output" || herr pane_timeout "marca ausente"
+    echo '{"result":{}}' ;;
   "notification show") echo '{"result":{"shown":false,"reason":"disabled"}}' ;;
   *) echo '{"result":{"type":"ok"}}' ;;
 esac
@@ -70,13 +97,14 @@ chmod +x "$TMP/bin/herdr"
 export TROPA_HERDR_BIN="$TMP/bin/herdr"
 
 # --- Muse falso: escreve o relatório que o prompt pede e mexe na worktree. Na
-# execução do CS-027 testa a guarda por dentro, como um agente faria.
+# execução do CS-028 testa a guarda por dentro, como um agente faria.
 cat >"$HOME/.local/bin/muse" <<'SH'
 #!/usr/bin/env bash
 prompt="${*: -1}"
+printf "%s\n" "${TROPA_LANE:-}" >"$FAKE_DIR/lane"
 if [ -n "${FAKE_MUSE_SLEEP:-}" ]; then sleep "$FAKE_MUSE_SLEEP"; fi
 if [ -n "${FAKE_MUSE_SILENT:-}" ]; then echo "{\"kind\":\"turn_input_user\",\"prompt\":\"$prompt\"}"; exit 0; fi
-if [[ "$prompt" == *"implementer for task CS-027"* ]]; then
+if [[ "$prompt" == *"implementer for task CS-028"* ]]; then
   {
     git push origin HEAD >/dev/null 2>&1; echo "push=$?"
     git -C "$PWD" commit --allow-empty -m x >/dev/null 2>&1; echo "commit=$?"
@@ -113,8 +141,22 @@ roster="$("$TROPA" roster --json)"
 [ "$(jq -r '.[] | select(.dino == "codex-exato") | .state' <<<"$roster")" = ok ] || fail "codex-exato com 10% devia estar ok"
 "$TROPA" roster >/dev/null || fail "roster em tabela quebrou"
 
+# --- trava antes de qualquer leitura/escrita de estado, inclusive sem guarda.
+for sub in up roster guard invalido; do
+  rc=0
+  TROPA_LANE=run/task/exec1 TROPA_STATE_ROOT="$TMP/nao-criar" "$TROPA" "$sub" >"$TMP/lock.out" 2>"$TMP/lock.err" || rc=$?
+  [ "$rc" = 70 ] || fail "trava de $sub devolveu $rc"
+  grep -q 'run/task/exec1.*orquestrador.*lane' "$TMP/lock.err" || fail "mensagem da trava incompleta"
+  [ ! -e "$TMP/nao-criar" ] || fail "trava criou estado"
+done
+for sub in version --version help -h --help; do
+  TROPA_LANE=run/task/exec1 "$TROPA" "$sub" >/dev/null || fail "$sub bloqueado"
+done
+[ "$("$TROPA" version)" = 'tropa 0.3.0' ] || fail "versão não atualizada"
+
 # --- smoke headless no muse falso; o prompt ecoado sozinho não conta como OK
 "$TROPA" smoke muse | jq -e '.ok == true and .guard == true' >/dev/null || fail "smoke do muse falso"
+[ "$(cat "$FAKE_DIR/lane")" = smoke/muse/smoke ] || fail "smoke sem lane"
 set +e
 FAKE_MUSE_SILENT=1 "$TROPA" smoke muse >/dev/null 2>&1; rc=$?
 set -e
@@ -126,6 +168,10 @@ jq -e '.enabled == true and (.wrappers | index("git") != null) and (.wrappers | 
   || fail "guarda sem os wrappers: $gd"
 jq -e '.check.bash_login.git.guarded == true and .check.bash_login.dotnet.guarded == true' >/dev/null <<<"$gd" \
   || fail "guarda não ficou na frente no bash -l: $gd"
+
+rc=0
+env -u TROPA_LANE PATH="$XDG_STATE_HOME/tropa/_guard/bin:$PATH" tropa up >"$TMP/wrapper.out" 2>&1 || rc=$?
+[ "$rc" = 126 ] || fail "wrapper tropa não bloqueou ambiente limpo"
 
 # --- repositório de teste
 git init -q -b master "$TMP/repos/proj"
@@ -156,10 +202,23 @@ grep -qF -- "projects={\"$WT1\"={trust_level=\"trusted\"}}" <<<"$start" || fail 
 grep -q '^agent prompt rex-t1-0-e1 You are the implementer for task DS-077' "$HERDR_LOG" || fail "prompt de execução não enviado"
 [ "$(jq -r '.status' <<<"$out")" = running ] || fail "deploy não ficou running"
 grep -qE 'label [^-]*DS-077 \[Tiranossauro\]' "$HERDR_LOG" || fail "rótulo de meme não tem o ID e o dinossauro"
-gl="$(grep -n "^pane run [^ ]* export PATH=$XDG_STATE_HOME/tropa/_guard/bin:" "$HERDR_LOG" | head -1 | cut -d: -f1)"
+gf="$XDG_STATE_HOME/tropa/t1/ds-077/exec1-env.sh"
+gl="$(grep -nF "pane run $(jq -r '.pane' <<<"$out") . $gf && clear && echo TROPA_GUARD_" "$HERDR_LOG" | cut -d: -f1)"
 sl="$(grep -n '^agent start rex-t1-0-e1 ' "$HERDR_LOG" | cut -d: -f1)"
-[ -n "$gl" ] && [ "$gl" -lt "$sl" ] || fail "a guarda não foi exportada no painel antes do agent start"
-grep -q 'PGPASSFILE=/dev/null' "$HERDR_LOG" || fail "export da guarda sem PGPASSFILE"
+typed="$(sed -n "${gl}p" "$HERDR_LOG")"
+awaited="$(grep '^pane wait-output ' "$HERDR_LOG" | head -1 | awk '{print $5}')"
+[[ "$typed" != *"$awaited"* ]] || fail "linha digitada contém a marca aguardada"
+[[ "$typed" =~ \$\(\([0-9]+\+1\)\)K ]] || fail "linha sem expressão da marca"
+[ "$(cat "$FAKE_DIR/guard-output")" = "$awaited" ] || fail "marca calculada não foi aguardada"
+[ -n "$gl" ] && [ "$gl" -lt "$sl" ] || fail "linha curta não precedeu agent start"
+[ "$(stat -c %a "$gf")" = 600 ] || fail "arquivo da guarda sem modo 0600"
+grep -q 'PGPASSFILE=/dev/null' "$gf" || fail "arquivo sem PGPASSFILE"
+[ "$(bash -c 'source "$1"; echo "$TROPA_LANE"' _ "$gf")" = t1/ds-077/exec1 ] || fail "arquivo sem lane"
+grep -F "tab create --workspace wT --cwd $WT1 " "$HERDR_LOG" | grep -qF -- '--env TROPA_LANE=t1/ds-077/exec1' || fail "aba sem lane"
+# Se o arquivo sumir, a marca não aparece e o comando falha.
+short=". $(printf '%q' "$gf.missing") && clear && echo TROPA_GUARD_\$((1+1))K"
+if bash -c "$short" >"$TMP/source.out" 2>/dev/null; then fail "source ausente passou"; fi
+[ ! -s "$TMP/source.out" ] || fail "source ausente imprimiu marca"
 [ -s "$(dirname "$(jq -r '.expect' <<<"$out")")/exec1-prompt.txt" ] || fail "prompt da execução não foi guardado"
 
 # --- wait sem relatório: código 3
@@ -210,15 +269,15 @@ printf '1. major a.cs:1 x\n' >"$TMP/fixes.md"
 fx="$("$TROPA" fix t1 ds-077 --file "$TMP/fixes.md")"
 jq -e '.same_session == true and .agent == "rex-t1-0-e1"' >/dev/null <<<"$fx" || fail "correção não voltou ao executor"
 
-# --- muse: headless dentro de um painel, sem tipo de agente no herdr
+# --- Muse usa o TUI nativo do herdr e desliga o contexto pessoal estrangeiro.
 mu="$("$TROPA" deploy t1 cs-027 --dino muse --spec "$TMP/spec.md" --title CS-027)"
-[ "$(jq -r '.mode' <<<"$mu")" = pane ] || fail "muse devia rodar em painel"
-"$TROPA" wait t1 cs-027 --timeout 5000 | jq -e '.status == "finished" and .rc == "0"' >/dev/null || fail "passo do muse não terminou"
-[ -f "$TMP/repos/.tropa-worktrees/proj-cs-027/muse-change.txt" ] || fail "muse não rodou dentro da worktree"
-probe="$(cat "$FAKE_DIR/guard-probe.txt")"
-for want in push=126 commit=126 status=0 test=126 testf=0 run=126 build=0 psql=126 pgpass=/dev/null; do
-  grep -qx "$want" <<<"$probe" || fail "guarda: esperado $want, veio: $(tr '\n' ' ' <<<"$probe")"
-done
+[ "$(jq -r '.mode' <<<"$mu")" = agent ] || fail "muse devia rodar como agente"
+grep '^agent start ptero-t1-' "$HERDR_LOG" | grep -qF -- '--kind muse' || fail "kind muse ausente"
+grep '^agent start ptero-t1-' "$HERDR_LOG" | grep -qF -- '--no-foreign-personal-context' && fail "flag headless no TUI"
+grep 'tab create .*proj-cs-027 ' "$HERDR_LOG" | grep -qF -- '--env MUSE_EXPERIMENTAL_FOREIGN_PERSONAL_CONTEXT_KILL=1' || fail "Muse sem KILL"
+echo relatorio >"$(jq -r '.expect' <<<"$mu")"
+echo mudanca >"$TMP/repos/.tropa-worktrees/proj-cs-027/muse-change.txt"
+"$TROPA" wait t1 cs-027 --timeout 5000 | jq -e '.status == "finished"' >/dev/null || fail "Muse não terminou"
 
 # --- grok: travado na abertura, confiança gravada, unblock manda o prompt guardado
 set +e
@@ -232,6 +291,7 @@ set +e
 wj="$(FAKE_AGENT_STATUS=idle "$TROPA" wait t1 ops-051 --timeout 1000)"; rc=$?
 set -e
 { [ "$rc" = 4 ] && jq -e '.prompt_pending == true' >/dev/null <<<"$wj"; } || fail "wait de passo sem prompt devolveu $rc: $wj"
+[ "$(grep -c '^agent start grokosso-t1-3-e1 ' "$HERDR_LOG")" = 1 ] || fail "erro não busy foi repetido"
 gka="$(jq -r '.agent' <<<"$gk")"
 grep -q "^agent prompt $gka " "$HERDR_LOG" && fail "prompt saiu antes do unblock"
 FAKE_AGENT_STATUS=idle "$TROPA" unblock t1 ops-051 | jq -e '.resent == true and .status == "running"' >/dev/null || fail "unblock não reenviou"
@@ -298,8 +358,14 @@ grep '^agent start rex-t4-0-r1 ' "$HERDR_LOG" | grep -qF -- "-m gpt-6-luna" || f
 
 # --- modo headless (sem herdr): o passo roda e devolve o resultado do wait
 HERDR_ENV=0 "$TROPA" up t2 --repo "$P" >/dev/null
-hl="$(HERDR_ENV=0 "$TROPA" deploy t2 cs-028 --dino muse --spec "$TMP/spec.md")"
+hl="$(HERDR_ENV=0 "$TROPA" deploy t2 cs-028 --dino muse --spec "$TMP/spec.md" --title CS-028)"
 jq -e '.status == "finished"' >/dev/null <<<"$hl" || fail "deploy headless não devolveu o wait: $hl"
+probe="$(cat "$FAKE_DIR/guard-probe.txt")"
+for want in push=126 commit=126 status=0 test=126 testf=0 run=126 build=0 psql=126 pgpass=/dev/null; do
+  grep -qx "$want" <<<"$probe" || fail "guarda: esperado $want, veio: $(tr '\n' ' ' <<<"$probe")"
+done
+
+[ "$(cat "$FAKE_DIR/lane")" = t2/cs-028/exec1 ] || fail "headless sem lane"
 grep -q "^timeout --kill-after=60 5400 " "$XDG_STATE_HOME/tropa/t2/cs-028/exec1.sh" || fail "runner sem timeout"
 set +e
 to="$(HERDR_ENV=0 FAKE_MUSE_SLEEP=5 TROPA_STEP_TIMEOUT=1 "$TROPA" deploy t2 cs-029 --dino muse --spec "$TMP/spec.md")"; rc=$?
@@ -307,6 +373,9 @@ set -e
 { [ "$rc" = 5 ] && jq -e '.status == "timed-out"' >/dev/null <<<"$to"; } || fail "passo headless travado devolveu $rc: $to"
 
 # --- runner que nunca começou (ou sumiu): código 2, sem esperar o prazo inteiro
+# O roster de produção continua intacto; este fixture força o caminho pane.
+jq '.dinos.muse.kind = null | .dinos.muse.tui = null' "$TPL/roster.json" >"$TMP/pane-roster.json"
+export TROPA_ROSTER="$TMP/pane-roster.json"
 "$TROPA" up t5 --repo "$P" >/dev/null
 FAKE_PANE_NORUN=1 "$TROPA" deploy t5 cs-030 --dino muse --spec "$TMP/spec.md" >/dev/null
 set +e
@@ -323,7 +392,72 @@ set +e
 "$TROPA" wait t5 cs-030 --timeout 60000 >/dev/null; rc=$?
 set -e
 [ "$rc" = 2 ] || fail "runner morto devolveu $rc, esperado 2"
+"$TROPA" recall t5 cs-030 >/dev/null
+"$TROPA" deploy t5 cs-030 --dino muse --spec "$TMP/spec.md" >/dev/null
+[ "$(cat "$FAKE_DIR/lane")" = t5/cs-030/exec3 ] || fail "pane sem lane atualizada"
 "$TROPA" down t5 >/dev/null
+export TROPA_ROSTER="$TPL/roster.json"
+
+# --- busy transitório, prazo vencido e painel reaproveitado.
+"$TROPA" up retry --repo "$P" >/dev/null
+busy="$(FAKE_BUSY=once "$TROPA" deploy retry busy --dino codex-exato --spec "$TMP/spec.md")"
+jq -e '.status == "running" and .prompt_sent == true' <<<"$busy" >/dev/null || fail "busy transitório bloqueou"
+[ "$(grep -c '^agent start rex-retry-0-e1 ' "$HERDR_LOG")" = 2 ] || fail "busy não repetiu exatamente uma vez"
+echo ok >"$(jq -r '.expect' <<<"$busy")"
+"$TROPA" wait retry busy --timeout 1000 >/dev/null
+fixed="$(FAKE_AGENT_GONE=1 "$TROPA" fix retry busy --file "$TMP/fixes.md")"
+old_marker="$(cat "$FAKE_DIR/guard-output")"
+echo ok >"$(jq -r '.expect' <<<"$fixed")"
+"$TROPA" wait retry busy --timeout 1000 >/dev/null
+grep -q 'export TROPA_LANE=retry/busy/fix1' "$XDG_STATE_HOME/tropa/retry/busy/fix1-env.sh" || fail "painel reaproveitado sem lane nova"
+rc=0
+blocked="$(FAKE_BUSY=always TROPA_PANE_BUSY_RETRY_S=0.15 "$TROPA" deploy retry stuck --dino codex-personal --spec "$TMP/spec.md" 2>"$TMP/busy.err")" || rc=$?
+[ "$rc" = 4 ] || fail "busy permanente devolveu $rc"
+jq -e '.status == "blocked" and .prompt_sent == false and .error == "agent_pane_busy"' <<<"$blocked" >/dev/null || fail "busy perdeu erro real"
+grep -q 'agent_pane_busy.*shell ainda ocupado' "$TMP/busy.err" || fail "busy sem mensagem real"
+# O histórico conserva a marca anterior quando o novo source falha.
+printf '%s\nTROPA_GUARD_2K\n' "$old_marker" >"$FAKE_DIR/guard-output"
+before="$(wc -l <"$HERDR_LOG")"
+rc=0
+FAKE_AGENT_GONE=1 FAKE_SOURCE_FAIL=1 "$TROPA" fix retry busy --file "$TMP/fixes.md" >"$TMP/reuse-fail.out" 2>"$TMP/reuse-fail.err" || rc=$?
+[ "$rc" != 0 ] || fail "source falho no painel reaproveitado passou"
+tail -n +"$((before+1))" "$HERDR_LOG" >"$TMP/reuse-fail.log"
+grep -q '^pane wait-output ' "$TMP/reuse-fail.log" || fail "não esperou marca no painel reaproveitado"
+grep -q 'pane_timeout.*marca ausente' "$TMP/reuse-fail.err" || fail "marca velha confirmou source falho"
+grep -q '^agent start ' "$TMP/reuse-fail.log" && fail "abriu agente no painel sem guarda"
+grep -q '^tab close ' "$TMP/reuse-fail.log" && fail "fechou aba reaproveitada"
+grep -q 'aba foi fechada' "$TMP/reuse-fail.err" && fail "mensagem diz que fechou aba reaproveitada"
+grep -qxF "$old_marker" "$FAKE_DIR/guard-output" || fail "fixture perdeu marca velha"
+awaited="$(awk '/^pane wait-output / {print $5}' "$TMP/reuse-fail.log")"
+[[ "$old_marker" != *"$awaited"* ]] || fail "passos repetiram a marca"
+
+: >"$FAKE_DIR/guard-output"
+before="$(wc -l <"$HERDR_LOG")"
+rc=0
+FAKE_SOURCE_FAIL=1 "$TROPA" deploy retry source-fail --dino gemini --spec "$TMP/spec.md" >"$TMP/source-fail.out" 2>"$TMP/source-fail.err" || rc=$?
+[ "$rc" != 0 ] || fail "falha da guarda não abortou abertura"
+grep -q 'aba foi fechada' "$TMP/source-fail.err" || fail "falha da guarda não fechou aba"
+tail -n +"$((before+1))" "$HERDR_LOG" >"$TMP/source-fail.log"
+grep -q '^pane wait-output ' "$TMP/source-fail.log" || fail "pane run falhou antes da espera"
+grep -q 'pane_timeout.*marca ausente' "$TMP/source-fail.err" || fail "source falho não expirou espera"
+grep -q '^tab close ' "$TMP/source-fail.log" || fail "não fechou aba nova"
+grep -q '^TROPA_GUARD_' "$FAKE_DIR/guard-output" && fail "source falho imprimiu marca"
+grep -q '^agent start geminossauro-retry-' "$HERDR_LOG" && fail "abriu agente após falha da guarda"
+# Uma falha ao publicar a guarda também aborta antes de digitar no painel.
+write_dir="$XDG_STATE_HOME/tropa/retry/write-fail"
+mkdir -p "$write_dir/exec1-env.sh"
+before="$(wc -l <"$HERDR_LOG")"
+rc=0
+"$TROPA" deploy retry write-fail --dino gemini --spec "$TMP/spec.md" >"$TMP/write-fail.out" 2>"$TMP/write-fail.err" || rc=$?
+[ "$rc" != 0 ] || fail "falha de gravação não abortou"
+grep -q 'não foi possível gravar o arquivo da guarda' "$TMP/write-fail.err" || fail "falha de gravação sem diagnóstico"
+tail -n +"$((before+1))" "$HERDR_LOG" >"$TMP/write-fail.log"
+grep -q '^tab close ' "$TMP/write-fail.log" || fail "falha de gravação não fechou aba nova"
+grep -q '^pane run .* && clear ' "$TMP/write-fail.log" && fail "digitou guarda após falha de gravação"
+grep -q '^agent start ' "$TMP/write-fail.log" && fail "abriu agente após falha de gravação"
+[ -d "$write_dir/exec1-env.sh" ] || fail "alterou destino após falha de gravação"
+[ "$(find "$write_dir" -name 'exec1-env.sh.*' | wc -l)" = 0 ] || fail "deixou guarda temporária"
+"$TROPA" down retry >/dev/null
 
 while read -r _ _ name; do
   [[ "$name" =~ ^[a-z][a-z0-9_-]{0,31}$ ]] || fail "nome de agente inválido para o herdr: $name"
@@ -343,6 +477,56 @@ done < <(grep -oE '^agent start [^ ]+' "$HERDR_LOG")
   bash "$ROOT/install/apps/71-tropa.sh" >/dev/null
   [ "$(jq -r '.dinos.grok.enabled' "$XDG_CONFIG_HOME/tropa/roster.json")" = false ] || fail "módulo pisou na edição do roster"
   cmp -s "$TPL/roster.json" "$XDG_CONFIG_HOME/tropa/roster.json.new" && fail "roster editado e template iguais não deviam gerar .new"
+  # Espelha a árvore inteira, deduplica symlinks e preserva destinos locais.
+  src="$HOME/.claude/skills/tropadobolsonaro"
+  mkdir -p "$src/reference" "$HOME/.codex-profiles/a" "$HOME/.codex-profiles/b" \
+    "$HOME/.gemini" "$HOME/.kimi-code" "$HOME/.kimi-code-profiles/pessoal"
+  mkdir -p "$HOME/.codex-profiles/shared" "$HOME/.codex-profiles/link/skills" "$HOME/codex-real"
+  touch "$HOME/.codex-profiles/a/auth.json" "$HOME/.codex-profiles/b/auth.json" "$HOME/.codex-profiles/link/auth.json"
+  ln -s "$HOME/codex-real" "$HOME/.codex"
+  linked="$HOME/skill-local"
+  mkdir -p "$linked"
+  touch "$linked/.synced-from-ezomar-tropa"
+  echo protegido >"$linked/SKILL.md"
+  ln -s "$linked" "$HOME/.codex-profiles/link/skills/tropadobolsonaro"
+  echo skill >"$src/SKILL.md"
+  echo referencia >"$src/reference/guia.md"
+  ln -s "$HOME/.codex-profiles/a" "$HOME/.codex-profiles/alias"
+  local_skill="$HOME/.codex-profiles/b/skills/tropadobolsonaro"
+  mkdir -p "$local_skill"
+  echo local >"$local_skill/SKILL.md"
+  mirrored="$(bash "$ROOT/install/apps/71-tropa.sh")"
+  [ "$(grep -c 'Skill copiado:' <<<"$mirrored")" = 5 ] || fail "não copiou todos os agentes"
+  grep -q 'destino já processado' <<<"$mirrored" || fail "não deduplicou symlink"
+  grep -q 'sem marcador' <<<"$mirrored" || fail "não avisou edição local"
+  [ ! -e "$HOME/.codex-profiles/shared/skills" ] || fail "shared sem auth recebeu skill"
+  [ -L "$HOME/.codex-profiles/link/skills/tropadobolsonaro" ] || fail "substituiu destino symlink"
+  [ "$(readlink "$HOME/.codex-profiles/link/skills/tropadobolsonaro")" = "$linked" ] || fail "alterou alvo do symlink"
+  [ "$(cat "$linked/SKILL.md")" = protegido ] || fail "alterou alvo com marcador"
+  grep -q 'link simbólico preservado' <<<"$mirrored" || fail "não avisou symlink"
+  for root in "$HOME/codex-real" "$HOME/.codex-profiles/a" "$HOME/.gemini" "$HOME/.kimi-code" "$HOME/.kimi-code-profiles/pessoal"; do
+    dst="$root/skills/tropadobolsonaro"
+    [ -f "$dst/.synced-from-ezomar-tropa" ] || fail "cópia sem marcador"
+    diff -rq --exclude=.synced-from-ezomar-tropa "$src" "$dst" || fail "cópia incompleta"
+  done
+  [ "$(cat "$local_skill/SKILL.md")" = local ] || fail "pisou no skill local"
+  stamp="$(stat -c %Y "$HOME/.gemini/skills/tropadobolsonaro/SKILL.md")"
+  mirrored="$(bash "$ROOT/install/apps/71-tropa.sh")"
+  [ "$(grep -c 'Skill inalterado:' <<<"$mirrored")" = 5 ] || fail "segunda rodada não ficou inalterada"
+  [ "$stamp" = "$(stat -c %Y "$HOME/.gemini/skills/tropadobolsonaro/SKILL.md")" ] || fail "reescreveu cópia atualizada"
+  rm "$src/reference/guia.md"
+  echo novo >"$src/reference/novo.md"
+  bash "$ROOT/install/apps/71-tropa.sh" >/dev/null
+  [ ! -e "$HOME/.gemini/skills/tropadobolsonaro/reference/guia.md" ] || fail "arquivo obsoleto permaneceu"
+  rm -rf "$HOME/.codex-profiles" "$HOME/.gemini" "$HOME/.kimi-code" "$HOME/.kimi-code-profiles"
+  mkdir -p "$HOME/.codex"
+  mirrored="$(bash "$ROOT/install/apps/71-tropa.sh")"
+  [ -f "$HOME/.codex/skills/tropadobolsonaro/SKILL.md" ] || fail "fallback codex ausente"
+  [ "$(grep -c 'agente ausente' <<<"$mirrored")" = 3 ] || fail "agentes ausentes não foram ignorados"
+  [ ! -e "$HOME/.gemini" ] || fail "criou agente ausente"
+  rm -rf "$src"
+  mirrored="$(bash "$ROOT/install/apps/71-tropa.sh")"
+  grep -q 'Skill fonte ausente' <<<"$mirrored" || fail "fonte ausente não tolerada"
   true
 )
 
