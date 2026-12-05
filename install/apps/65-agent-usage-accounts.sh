@@ -16,7 +16,7 @@ TIMER="ezomar-agent-usage-accounts.timer"
 
 say() { echo "[ezomar][agent-usage] $*"; }
 
-for file in ezomar-agent-usage-accounts ezomar-agent-usage-ai-usagebar "$SERVICE" "$TIMER"; do
+for file in ezomar-agent-usage-accounts ezomar-agent-usage-ai-usagebar ezomar-usage-history "$SERVICE" "$TIMER"; do
   if [ ! -f "$TPL/$file" ]; then
     say "Template ausente: $TPL/$file" >&2
     exit 1
@@ -32,6 +32,7 @@ done
 
 install -D -m 0755 "$TPL/ezomar-agent-usage-accounts" "$BIN"
 install -D -m 0755 "$TPL/ezomar-agent-usage-ai-usagebar" "$USAGEBAR_BRIDGE"
+install -D -m 0755 "$TPL/ezomar-usage-history" "$HOME/.local/bin/ezomar-usage-history"
 install -D -m 0644 "$TPL/$SERVICE" "$USER_UNITS/$SERVICE"
 install -D -m 0644 "$TPL/$TIMER" "$USER_UNITS/$TIMER"
 

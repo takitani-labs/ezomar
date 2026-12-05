@@ -244,4 +244,11 @@ if [ -x "$USAGEBAR_BRIDGE" ] && ! "$USAGEBAR_BRIDGE"; then
   STATUS=1
 fi
 
+# Foto do painel para o histórico de uso (ezomar-usage-history report). Roda
+# depois das duas fontes, com tudo publicado; se falhar, o painel não perde nada.
+USAGE_HISTORY="${EZOMAR_USAGE_HISTORY:-$REAL_HOME/.local/bin/ezomar-usage-history}"
+if [ -x "$USAGE_HISTORY" ] && ! "$USAGE_HISTORY" snapshot; then
+  say "histórico de uso: a foto desta rodada falhou" >&2
+fi
+
 exit "$STATUS"

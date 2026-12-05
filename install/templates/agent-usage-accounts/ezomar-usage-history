@@ -1,0 +1,329 @@
+#!/usr/bin/env python3
+"""Histórico de uso das assinaturas de IA, para saber qual conta sobra e qual aperta.
+
+O painel de agentes do Omarchy só guarda o valor do momento: um JSON por conta em
+~/.local/state/omarchy/agents/usage, com um percentual e a hora de virada de cada
+janela (5 horas, semana, mês). Este script tira uma foto dessa pasta a cada
+rodada do ezomar-agent-usage-accounts e acumula em
+~/.local/state/ezomar/usage-history/AAAA-MM.jsonl.
+
+Uma linha só entra quando os números de uma conta mudam, ou a cada 6 horas sem
+mudança, para o arquivo não crescer à toa. O relatório agrupa as fotos por
+ciclo (a hora de virada identifica o ciclo) e olha o pico de cada um: um ciclo
+semanal que fechou em 15% é dinheiro parado; vários que bateram 90% pedem mais
+plano, não menos.
+
+Uso:
+  ezomar-usage-history snapshot [--dir PASTA] [--at ISO8601 --source NOME]
+  ezomar-usage-history report [--days N] [--json]
+
+--dir e --at existem para reconstruir o passado a partir de cópias antigas da
+pasta (o backup do borg, por exemplo): a foto entra com a hora dada, e a
+deduplicação não vale entre fotos de dias diferentes. Uma foto por dia não
+diz nada sobre janelas de 5 horas, então o relatório ignora essas janelas nas
+linhas que vieram de --source (só as semanais e mensais contam).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import statistics
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+HOME = Path.home()
+STATE = Path(os.environ.get("XDG_STATE_HOME", HOME / ".local/state"))
+USAGE_DIR = Path(os.environ.get("EZOMAR_USAGE_DIR", STATE / "omarchy/agents/usage"))
+HIST_DIR = Path(os.environ.get("EZOMAR_USAGE_HISTORY_DIR", STATE / "ezomar/usage-history"))
+LAST_FILE = HIST_DIR / ".last.json"
+SHELL_JSON = Path(os.environ.get("XDG_CONFIG_HOME", HOME / ".config")) / "omarchy/shell.json"
+HEARTBEAT = timedelta(hours=6)
+# Uma janela de 5 horas cuja hora de virada anda alguns segundos entre leituras
+# continua sendo a mesma janela. Arredondar para 10 minutos junta essas leituras.
+WINDOW_ROUND = 600
+
+
+def now_utc() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+def parse_ts(value) -> datetime | None:
+    if not value or not isinstance(value, str):
+        return None
+    try:
+        ts = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if ts.tzinfo is None:
+        ts = ts.replace(tzinfo=timezone.utc)
+    # 1970 é o "sem virada" de alguns coletores.
+    if ts.year < 2000:
+        return None
+    return ts
+
+
+def norm_percent(value) -> float | None:
+    try:
+        p = float(value)
+    except (TypeError, ValueError):
+        return None
+    # Os registros usam fração (0.44); um coletor que mande 44 também entra.
+    if p > 1.5:
+        p /= 100.0
+    return max(0.0, p)
+
+
+def hidden_providers() -> set[str]:
+    """Contas desligadas no painel (providers.<id>.enabled = false no shell.json)."""
+    try:
+        data = json.loads(SHELL_JSON.read_text())
+    except (OSError, ValueError):
+        return set()
+    hidden: set[str] = set()
+
+    def walk(node):
+        if isinstance(node, dict):
+            provs = node.get("providers")
+            if isinstance(provs, dict):
+                for pid, cfg in provs.items():
+                    if isinstance(cfg, dict) and cfg.get("enabled") is False:
+                        hidden.add(pid)
+            for v in node.values():
+                walk(v)
+        elif isinstance(node, list):
+            for v in node:
+                walk(v)
+
+    walk(data)
+    return hidden
+
+
+def read_records(folder: Path) -> list[dict]:
+    hidden = hidden_providers()
+    out = []
+    for path in sorted(folder.glob("*.json")):
+        try:
+            rec = json.loads(path.read_text())
+        except (OSError, ValueError):
+            continue
+        if not isinstance(rec, dict) or rec.get("id") in hidden:
+            continue
+        limits = []
+        for lim in rec.get("limits") or []:
+            if not isinstance(lim, dict):
+                continue
+            pct = norm_percent(lim.get("percent"))
+            reset = parse_ts(lim.get("resetsAt"))
+            label = lim.get("label") or lim.get("title")
+            if pct is None or not label:
+                continue
+            limits.append({"label": label, "percent": round(pct, 4),
+                           "resetsAt": reset.isoformat() if reset else None})
+        # Sem limite nenhum, o registro é só estatística local (os nativos do
+        # Grok, Kimi e Z.AI, por exemplo, cujas cotas chegam pela ponte). Já um
+        # limite sem hora de virada fica: no Claude é a conta que não foi usada
+        # desde a última virada, justamente o que este histórico quer pegar.
+        if not limits:
+            continue
+        out.append({"file": path.stem, "id": rec.get("id") or path.stem,
+                    "name": rec.get("name") or path.stem,
+                    "tier": rec.get("tierLabel") or "",
+                    "updatedAt": rec.get("updatedAt"), "limits": limits})
+    return out
+
+
+def cmd_snapshot(args) -> int:
+    folder = Path(args.dir) if args.dir else USAGE_DIR
+    if not folder.is_dir():
+        print(f"sem pasta de uso em {folder}", file=sys.stderr)
+        return 0
+    at = parse_ts(args.at) if args.at else now_utc()
+    if at is None:
+        print(f"--at inválido: {args.at}", file=sys.stderr)
+        return 2
+    HIST_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        last = json.loads(LAST_FILE.read_text())
+    except (OSError, ValueError):
+        last = {}
+    lines = []
+    for rec in read_records(folder):
+        key = rec["file"]
+        sig = json.dumps([rec["tier"], rec["limits"]], sort_keys=True)
+        prev = last.get(key) or {}
+        prev_at = parse_ts(prev.get("at"))
+        fresh = (prev.get("sig") != sig or prev_at is None
+                 or abs(at - prev_at) >= HEARTBEAT)
+        if not fresh:
+            continue
+        row = {"at": at.isoformat(), **rec}
+        if args.source:
+            row["source"] = args.source
+        lines.append(json.dumps(row, ensure_ascii=False))
+        last[key] = {"sig": sig, "at": at.isoformat()}
+    if lines:
+        target = HIST_DIR / f"{at:%Y-%m}.jsonl"
+        with target.open("a", encoding="utf-8") as fh:
+            fh.write("\n".join(lines) + "\n")
+        tmp = LAST_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(last, ensure_ascii=False))
+        tmp.replace(LAST_FILE)
+    return 0
+
+
+def window_key(reset: datetime) -> int:
+    return int(round(reset.timestamp() / WINDOW_ROUND))
+
+
+def kind_of(label: str) -> tuple[int, str]:
+    low = label.lower()
+    if "month" in low or "mens" in low:
+        return 3, "mês"
+    if "week" in low or "7-day" in low or "seman" in low:
+        return 2, "semana"
+    if "5h" in low or "5-hour" in low or "session" in low or "rolling" in low or "janela" in low:
+        return 1, "5h"
+    return 0, label
+
+
+def load_history(since: datetime) -> list[dict]:
+    rows = []
+    if not HIST_DIR.is_dir():
+        return rows
+    for path in sorted(HIST_DIR.glob("*.jsonl")):
+        with path.open(encoding="utf-8") as fh:
+            for line in fh:
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue
+                at = parse_ts(row.get("at"))
+                if at and at >= since:
+                    row["_at"] = at
+                    rows.append(row)
+    rows.sort(key=lambda r: r["_at"])
+    return rows
+
+
+def verdict(peaks: list[float], current: float | None) -> str:
+    if len(peaks) < 2:
+        return "pouco dado ainda"
+    med = statistics.median(peaks)
+    hot = sum(1 for p in peaks if p >= 0.8) / len(peaks)
+    if hot >= 0.5:
+        return "no limite: falta plano"
+    if med < 0.3:
+        return "sobra muito: candidata a cancelar ou baixar"
+    if med < 0.6:
+        return "uso moderado"
+    return "uso saudável"
+
+
+def thin_note(done: list[dict]) -> str:
+    """Ciclo visto em menos de 3 fotos (as do borg são diárias) tem pico subestimado."""
+    if len(done) >= 2 and sum(1 for w in done if w["samples"] < 3) * 2 > len(done):
+        return " (poucas leituras por ciclo; pico subestimado)"
+    return ""
+
+
+def cmd_report(args) -> int:
+    now = now_utc()
+    since = now - timedelta(days=args.days)
+    rows = load_history(since)
+    # conta -> limite -> ciclo -> pico
+    accounts: dict[str, dict] = {}
+    for row in rows:
+        acc = accounts.setdefault(row["file"], {"name": row.get("name"), "tier": row.get("tier"),
+                                                "first": row["_at"], "last": row["_at"], "limits": {}})
+        acc["name"], acc["tier"], acc["last"] = row.get("name"), row.get("tier"), row["_at"]
+        for lim in row.get("limits") or []:
+            if row.get("source") and kind_of(lim["label"])[0] <= 1:
+                continue
+            slot = acc["limits"].setdefault(lim["label"], {})
+            reset = parse_ts(lim.get("resetsAt"))
+            if reset is None:
+                # Leitura sem ciclo aberto: conta parada naquele momento.
+                idle = slot.setdefault("idle", {"samples": 0, "last": row["_at"]})
+                idle["samples"] += 1
+                idle["last"] = row["_at"]
+                continue
+            k = window_key(reset)
+            w = slot.setdefault(k, {"reset": reset, "peak": 0.0, "samples": 0})
+            w["peak"] = max(w["peak"], float(lim.get("percent") or 0))
+            w["samples"] += 1
+
+    report = []
+    for file, acc in sorted(accounts.items(), key=lambda kv: (kv[1]["name"] or "", kv[0])):
+        lims = []
+        for label, slot in acc["limits"].items():
+            idle = slot.get("idle")
+            windows = {k: w for k, w in slot.items() if k != "idle"}
+            done = [w for w in windows.values() if w["reset"] <= now]
+            open_ = [w for w in windows.values() if w["reset"] > now]
+            peaks = [w["peak"] for w in done]
+            cur = max(open_, key=lambda w: w["reset"])["peak"] if open_ else None
+            order, kind = kind_of(label)
+            lims.append({
+                "label": label, "kind": kind, "order": order,
+                "closed_windows": len(peaks),
+                "median_peak": statistics.median(peaks) if peaks else None,
+                "max_peak": max(peaks) if peaks else None,
+                "windows_over_80": sum(1 for p in peaks if p >= 0.8),
+                "windows_under_20": sum(1 for p in peaks if p < 0.2),
+                "current": cur,
+                "idle_samples": idle["samples"] if idle else 0,
+                "verdict": ("sem uso no período" if not windows and idle
+                            else verdict(peaks, cur) + thin_note(done)),
+            })
+        lims.sort(key=lambda l: (-l["order"], l["label"]))
+        report.append({"account": file, "name": acc["name"], "tier": acc["tier"],
+                       "first_seen": acc["first"].isoformat(), "last_seen": acc["last"].isoformat(),
+                       "limits": lims})
+
+    if args.json:
+        print(json.dumps({"since": since.isoformat(), "accounts": report}, ensure_ascii=False, indent=2))
+        return 0
+    if not report:
+        print(f"Sem histórico nos últimos {args.days} dias em {HIST_DIR}.")
+        return 0
+
+    def pct(v):
+        return "-" if v is None else f"{round(v * 100):d}%"
+
+    print(f"Uso das assinaturas nos últimos {args.days} dias "
+          f"(pico de cada ciclo fechado; 'agora' é o ciclo em andamento)\n")
+    head = ("CONTA", "PLANO", "JANELA", "CICLOS", "PICO MEDIANO", "PICO MAX", ">=80%", "<20%", "AGORA", "LEITURA")
+    table = []
+    for acc in report:
+        for i, lim in enumerate(acc["limits"]):
+            table.append((acc["name"] if i == 0 else "", acc["tier"] if i == 0 else "",
+                          lim["label"], str(lim["closed_windows"]), pct(lim["median_peak"]),
+                          pct(lim["max_peak"]), str(lim["windows_over_80"]), str(lim["windows_under_20"]),
+                          pct(lim["current"]), lim["verdict"]))
+    widths = [max(len(str(r[c])) for r in [head, *table]) for c in range(len(head))]
+    for r in [head, *table]:
+        print("  ".join(str(v).ljust(widths[c]) for c, v in enumerate(r)).rstrip())
+    print("\nPara decidir, olhe a linha da janela mais longa de cada conta (mês ou semana);"
+          " a de 5 horas mostra rajadas, não o quanto a assinatura rende.")
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(prog="ezomar-usage-history", description=__doc__.split("\n")[0])
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("snapshot", help="grava uma foto da pasta de uso do painel")
+    s.add_argument("--dir")
+    s.add_argument("--at")
+    s.add_argument("--source", help="marca a origem de uma foto reconstruída (ex.: borg)")
+    r = sub.add_parser("report", help="resume o histórico por conta e por janela")
+    r.add_argument("--days", type=int, default=30)
+    r.add_argument("--json", action="store_true")
+    args = ap.parse_args()
+    return cmd_snapshot(args) if args.cmd == "snapshot" else cmd_report(args)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

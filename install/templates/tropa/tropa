@@ -1381,9 +1381,13 @@ cmd_status() {
     jq . <<<"$rows"
     return 0
   fi
+  status_table "$rows"
+}
+
+status_table() { # <linhas do status --json>
   {
     printf 'TAREFA\tDINO\tCONTA\tFASE\tPASSO\tSTATUS\tAO VIVO\tARQS\n'
-    jq -r '.[] | [.title, .dino, .account, .phase, .step, .status, (if .live == "" then "-" else .live end), (.changed_files | tostring)] | @tsv' <<<"$rows"
+    jq -r '.[] | [.title, .dino, .account, .phase, .step, .status, (if .live == "" then "-" else .live end), (.changed_files | tostring)] | @tsv' <<<"$1"
   } | column -t -s $'\t'
 }
 
@@ -1434,20 +1438,271 @@ cmd_slots() {
     | {max: $m, used: ($busy | length), free: ([$m - ($busy | length), 0] | max), running: $busy}' --slurpfile r "$ROSTER"
 }
 
+# --- Cenário do placar ---
+#
+# Acima da tabela, o parque: cada tarefa é um dinossauro em ASCII. Quem está em
+# campo anda de um lado para o outro, quem foi mergeado pula na frente do QG,
+# quem travou fica com um "?" e quem falhou cai de lado. A tabela é consultada a
+# cada TROPA_BOARD_SECONDS, como antes; só o desenho roda a TROPA_BOARD_FPS
+# quadros por segundo. Fora de um terminal, com TROPA_BOARD_SCENE=0 ou numa
+# janela baixa demais para o cenário e a tabela, o placar volta a ser só texto.
+
+SCENE_H=9          # nuvens, rótulos, folga do pulo, 5 linhas de bicho, chão
+SCENE_GROUND=8
+SCENE_TOP=3        # primeira linha do dinossauro em pé
+SCENE_SPRITE_W=12
+SCENE_DINO_R=(
+  '         __ '
+  '        / _)'
+  '  .-^^-/ /  '
+  '_/      /   '
+)
+SCENE_LEGS_R=('  |_| |_|   ' '  /_/ /_/   ')
+SCENE_DEAD_R=('  .-----.__ ' ' /_|_|_|_x_)')
+SCENE_QG=(
+  '       |>       '
+  '  _____|______  '
+  ' |QG do Flavio| '
+  ' | []  []  [] | '
+  ' | []  __  [] | '
+  ' |_____||_____| '
+)
+SCENE_PALM=('  _\|/_ ' '  / | \ ' '    |   ' '    |   ' '    |   ')
+
+scene_mirror() { printf '%s' "$1" | rev | tr '()/\\<>' ')(\\/><'; }
+
+scene_init_sprites() {
+  local s
+  SCENE_DINO_L=() SCENE_LEGS_L=() SCENE_DEAD_L=()
+  for s in "${SCENE_DINO_R[@]}"; do SCENE_DINO_L+=("$(scene_mirror "$s")"); done
+  for s in "${SCENE_LEGS_R[@]}"; do SCENE_LEGS_L+=("$(scene_mirror "$s")"); done
+  for s in "${SCENE_DEAD_R[@]}"; do SCENE_DEAD_L+=("$(scene_mirror "$s")"); done
+}
+
+# scene_put <linha> <coluna> <texto>: espaço é transparente, o que passa da
+# borda é cortado. Escreve em SCENE_ROWS.
+scene_put() {
+  local r="$1" c="$2" s="$3" line i x ch
+  [ "$r" -ge 0 ] && [ "$r" -lt "$SCENE_H" ] || return 0
+  line="${SCENE_ROWS[$r]}"
+  for ((i = 0; i < ${#s}; i++)); do
+    ch="${s:i:1}"
+    [ "$ch" = ' ' ] && continue
+    x=$((c + i))
+    if [ "$x" -lt 0 ] || [ "$x" -ge "$SCENE_W" ]; then continue; fi
+    line="${line:0:x}${ch}${line:x+1}"
+  done
+  SCENE_ROWS[r]="$line"
+}
+
+# Fundo fixo (palmeira, QG, chão), refeito só quando a largura muda.
+scene_background() {
+  local r blank ground="" pat=",._'_.,__.'_,"
+  printf -v blank '%*s' "$SCENE_W" ''
+  SCENE_ROWS=()
+  for ((r = 0; r < SCENE_H; r++)); do SCENE_ROWS[r]="$blank"; done
+  while [ "${#ground}" -lt "$SCENE_W" ]; do ground+="$pat"; done
+  SCENE_ROWS[SCENE_GROUND]="${ground:0:SCENE_W}"
+  for ((r = 0; r < ${#SCENE_PALM[@]}; r++)); do scene_put $((SCENE_TOP + r)) 1 "${SCENE_PALM[r]}"; done
+  if [ "$SCENE_W" -ge 60 ]; then
+    for ((r = 0; r < ${#SCENE_QG[@]}; r++)); do
+      scene_put $((SCENE_TOP - 1 + r)) $((SCENE_W - ${#SCENE_QG[0]} - 1)) "${SCENE_QG[r]}"
+    done
+    SCENE_MAXX=$((SCENE_W - ${#SCENE_QG[0]} - SCENE_SPRITE_W - 1))
+  else
+    SCENE_MAXX=$((SCENE_W - SCENE_SPRITE_W))
+  fi
+  [ "$SCENE_MAXX" -ge 0 ] || SCENE_MAXX=0
+  SCENE_BG=("${SCENE_ROWS[@]}")
+}
+
+# scene_mood <fase> <passo> <status> <ao vivo>: walk, party, blocked, dead ou idle.
+scene_mood() {
+  case "$1" in merged*) echo party; return ;; esac
+  case "$3" in
+    running) echo walk ;;
+    blocked) echo blocked ;;
+    failed | tainted | no-report | runner-gone | timed-out) echo dead ;;
+    *) echo idle ;;
+  esac
+}
+
+scene_tag() { # <humor> <passo> <ao vivo>
+  case "$1" in
+    party) echo 'MITO! mergeado' ;;
+    blocked) echo 'travou ?' ;;
+    dead) echo 'x_x' ;;
+    idle) echo 'zZz' ;;
+    walk)
+      case "$2" in
+        *review*) echo 'revisando' ;;
+        fix*) echo 'corrigindo' ;;
+        *) case "$3" in *idle*) echo 'pensando' ;; *) echo 'codando' ;; esac ;;
+      esac
+      ;;
+  esac
+}
+
+# Lê as linhas do status e guarda um dinossauro por tarefa em SCENE_T_*.
+# Posição e direção sobrevivem entre consultas, então ninguém teleporta.
+scene_load() { # <linhas do status --json>
+  local task dino phase step status live n=0 i=0 name
+  SCENE_TASKS=()
+  while IFS=$'\t' read -r task dino phase step status live; do
+    [ -n "$task" ] || continue
+    SCENE_TASKS+=("$task")
+    name="$(nick "$dino")"
+    SCENE_T_NAME[$task]="${name%% *}"
+    SCENE_T_MOOD[$task]="$(scene_mood "$phase" "$step" "$status" "$live")"
+    SCENE_T_TAG[$task]="$(scene_tag "${SCENE_T_MOOD[$task]}" "$step" "$live")"
+  done < <(jq -r '.[] | [.task, .dino, .phase, .step, .status, (if .live == "" then "-" else .live end)] | @tsv' <<<"$1")
+  n=${#SCENE_TASKS[@]}
+  for task in "${SCENE_TASKS[@]}"; do
+    if [ -z "${SCENE_T_X[$task]:-}" ]; then
+      SCENE_T_X[$task]=$(((i + 1) * SCENE_MAXX / (n + 1)))
+      SCENE_T_DIR[$task]=$((i % 2 == 0 ? 1 : -1))
+    fi
+    # A janela pode ter encolhido desde a última volta.
+    if [ "${SCENE_T_X[$task]}" -gt "$SCENE_MAXX" ]; then SCENE_T_X[$task]=$SCENE_MAXX; fi
+    i=$((i + 1))
+  done
+}
+
+scene_frame() { # <número do quadro>
+  local f="$1" task x dir mood top r label cloud legs labels=()
+  SCENE_ROWS=("${SCENE_BG[@]}")
+  cloud='.-~~~-.'
+  scene_put 0 $((SCENE_W - (f / 3) % (SCENE_W + 30))) "$cloud"
+  scene_put 0 $((SCENE_W - (f / 5 + SCENE_W / 2) % (SCENE_W + 30))) "$cloud"
+  if [ ${#SCENE_TASKS[@]} -eq 0 ]; then
+    scene_put 1 12 'o parque espera a tropa...'
+    return
+  fi
+  for task in "${SCENE_TASKS[@]}"; do
+    x="${SCENE_T_X[$task]}" dir="${SCENE_T_DIR[$task]}" mood="${SCENE_T_MOOD[$task]}"
+    top=$SCENE_TOP legs=$(((f / 2) % 2))
+    if [ "$mood" = walk ]; then
+      x=$((x + dir))
+      if [ "$x" -ge "$SCENE_MAXX" ]; then x=$SCENE_MAXX dir=-1; fi
+      if [ "$x" -le 0 ]; then x=0 dir=1; fi
+      SCENE_T_X[$task]=$x SCENE_T_DIR[$task]=$dir
+    else
+      legs=0
+    fi
+    if [ "$mood" = party ] && [ $(((f / 2) % 2)) -eq 1 ]; then top=$((SCENE_TOP - 1)); fi
+    if [ "$mood" = dead ]; then
+      for r in 0 1; do
+        if [ "$dir" -gt 0 ]; then scene_put $((SCENE_TOP + 3 + r)) "$x" "${SCENE_DEAD_R[r]}"
+        else scene_put $((SCENE_TOP + 3 + r)) "$x" "${SCENE_DEAD_L[r]}"; fi
+      done
+    else
+      for r in 0 1 2 3; do
+        if [ "$dir" -gt 0 ]; then scene_put $((top + r)) "$x" "${SCENE_DINO_R[r]}"
+        else scene_put $((top + r)) "$x" "${SCENE_DINO_L[r]}"; fi
+      done
+      if [ "$dir" -gt 0 ]; then scene_put $((top + 4)) "$x" "${SCENE_LEGS_R[legs]}"
+      else scene_put $((top + 4)) "$x" "${SCENE_LEGS_L[legs]}"; fi
+    fi
+    label="${SCENE_T_NAME[$task]}: ${SCENE_T_TAG[$task]}"
+    if [ "$mood" = party ] && [ $(((f / 2) % 2)) -eq 1 ]; then label="\\o/ $label"; fi
+    r=$((x + SCENE_SPRITE_W / 2 - ${#label} / 2))
+    if [ $((r + ${#label})) -gt "$SCENE_W" ]; then r=$((SCENE_W - ${#label})); fi
+    [ "$r" -ge 0 ] || r=0
+    labels+=("$r"$'\t'"$label")
+  done
+  # Rótulos da esquerda para a direita: cada um vai na linha logo acima dos
+  # bichos e, se encostar no anterior, sobe para a linha das nuvens. Se as duas
+  # estiverem ocupadas, é cortado para não cobrir o vizinho.
+  local end1=-1 end0=-1 col text
+  while IFS=$'\t' read -r col text; do
+    [ -n "$col" ] || continue
+    if [ "$col" -gt "$end1" ]; then
+      scene_put 1 "$col" "$text"; end1=$((col + ${#text}))
+    elif [ "$col" -gt "$end0" ]; then
+      scene_put 0 "$col" "$text"; end0=$((col + ${#text}))
+    else
+      if [ "$end1" -le "$end0" ]; then
+        col=$((end1 + 1)); scene_put 1 "$col" "$text"; end1=$((col + ${#text}))
+      else
+        col=$((end0 + 1)); scene_put 0 "$col" "$text"; end0=$((col + ${#text}))
+      fi
+    fi
+  done < <(printf '%s\n' "${labels[@]}" | sort -n -t $'\t' -k1,1)
+}
+
+scene_size() {
+  local size
+  size="$(stty size 2>/dev/null </dev/tty || true)"
+  SCENE_LINES="${size%% *}" SCENE_W="${size##* }"
+  [[ "$SCENE_LINES" =~ ^[0-9]+$ ]] || SCENE_LINES="$(tput lines 2>/dev/null || echo 24)"
+  [[ "$SCENE_W" =~ ^[0-9]+$ ]] || SCENE_W="$(tput cols 2>/dev/null || echo 80)"
+}
+
 cmd_board() {
   [ $# -ge 1 ] || die "uso: tropa board <run>"
-  local run="$1" i=0 label phrase
+  local run="$1" i=0 label phrase rows table footer f=0 secs fps delay frames_per_refresh scene=1 out r line
   need_run "$run"
   label="$(st "$run" '.workspace.label')"
-  while [ "$(st "$run" '.closed')" != true ]; do
-    phrase="$(meme_pick catchphrases "$i")"
-    printf '\033[H\033[2J'
-    printf '%s  |  run %s  |  %s\n\n' "$label" "$run" "$phrase"
-    cmd_status "$run" || true
-    printf '\n(atualiza a cada %ss; o Flávio comanda pela sessão do Claude)\n' "${TROPA_BOARD_SECONDS:-20}"
-    i=$((i + 1))
-    sleep "${TROPA_BOARD_SECONDS:-20}"
+  secs="${TROPA_BOARD_SECONDS:-20}"
+  fps="${TROPA_BOARD_FPS:-4}"
+  [[ "$fps" =~ ^[1-9][0-9]*$ ]] || fps=4
+  footer="$(printf '(atualiza a cada %ss; o Flávio comanda pela sessão do Claude)' "$secs")"
+  if [ ! -t 1 ] || [ "${TROPA_BOARD_SCENE:-1}" = 0 ]; then scene=0; fi
+  if [ "$scene" = 0 ]; then
+    while [ "$(st "$run" '.closed')" != true ]; do
+      phrase="$(meme_pick catchphrases "$i")"
+      printf '\033[H\033[2J'
+      printf '%s  |  run %s  |  %s\n\n' "$label" "$run" "$phrase"
+      cmd_status "$run" || true
+      printf '\n%s\n' "$footer"
+      i=$((i + 1))
+      sleep "$secs"
+    done
+    echo "Run $run encerrada. Missão dada é missão cumprida."
+    return 0
+  fi
+
+  declare -gA SCENE_T_X=() SCENE_T_DIR=() SCENE_T_NAME=() SCENE_T_MOOD=() SCENE_T_TAG=()
+  SCENE_RESIZED=1
+  scene_init_sprites
+  trap 'SCENE_RESIZED=1' WINCH
+  trap 'printf "\033[?25h"' EXIT
+  printf '\033[?25l\033[H\033[2J'
+  delay="$(awk -v f="$fps" 'BEGIN { printf "%.3f", 1 / f }')"
+  frames_per_refresh=$((secs * fps))
+  [ "$frames_per_refresh" -ge 1 ] || frames_per_refresh=1
+  while :; do
+    if [ $((f % frames_per_refresh)) -eq 0 ]; then
+      [ "$(st "$run" '.closed')" != true ] || break
+      phrase="$(meme_pick catchphrases "$i")"
+      rows="$(cmd_status "$run" --json 2>/dev/null || echo '[]')"
+      table="$(status_table "$rows" 2>/dev/null || true)"
+      i=$((i + 1))
+      SCENE_RESIZED=1
+    fi
+    if [ "$SCENE_RESIZED" = 1 ]; then
+      SCENE_RESIZED=0
+      scene_size
+      scene_background
+      scene_load "$rows"
+      printf '\033[H\033[2J'
+    fi
+    out=$'\033[H'
+    out+="$label  |  run $run  |  $phrase"$'\033[K\n\033[K\n'
+    # O cenário só entra se couber junto com a tabela; senão o terminal rola a
+    # cada quadro e o placar treme.
+    if [ "$SCENE_LINES" -ge $((SCENE_H + $(wc -l <<<"$table") + 5)) ]; then
+      scene_frame "$f"
+      for r in "${SCENE_ROWS[@]}"; do out+="$r"$'\033[K\n'; done
+      out+=$'\033[K\n'
+    fi
+    while IFS= read -r line; do out+="$line"$'\033[K\n'; done <<<"$table"
+    out+=$'\033[K\n'"$footer"$'\033[K\033[J'
+    printf '%s' "$out"
+    f=$((f + 1))
+    sleep "$delay"
   done
+  printf '\033[?25h\n'
   echo "Run $run encerrada. Missão dada é missão cumprida."
 }
 
