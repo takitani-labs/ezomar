@@ -24,6 +24,8 @@ export XDG_STATE_HOME="$HOME/.local/state" XDG_CONFIG_HOME="$HOME/.config"
 export TROPA_ROSTER="$TPL/roster.json" TROPA_MEMES="$TPL/memes.json"
 export TROPA_USAGE_DIR="$TMP/usage" TROPA_POLL_SECONDS=1 TROPA_EXIT_GRACE=0 TROPA_KEY_DELAY=0
 export TROPA_NO_BOARD=1 HERDR_ENV=1 TROPA_PANE_BUSY_RETRY_S=0.3 TROPA_GUARD_TIMEOUT_MS=50
+export TROPA_STARTUP_SETTLE_MS=40 TROPA_STARTUP_POLL_MS=10 TROPA_STARTUP_CLEAR_MS=60
+export TROPA_STARTUP_QUIET_MS=30 TROPA_STARTUP_IDLE_MS=200
 export HERDR_LOG="$TMP/herdr.log" FAKE_DIR="$TMP/fake"
 mkdir -p "$HOME/.local/bin" "$FAKE_DIR" "$TROPA_USAGE_DIR" "$TMP/bin"
 TROPA="$TPL/tropa"
@@ -34,6 +36,18 @@ chmod +x "$TMP/bin/dotnet"
 printf '#!/usr/bin/env bash\nexit 0\n' >"$TMP/bin/clear"
 chmod +x "$TMP/bin/clear"
 export PATH="$TMP/bin:$PATH"
+# Relógio lógico nas esperas de quietude; carga não muda o resultado.
+cat >"$TMP/bin/date" <<'SH'
+#!/usr/bin/env bash
+if [ "${FAKE_CLOCK:-}" = 1 ] && [ "$*" = +%s%3N ] && [ -f "$FAKE_DIR/clock" ]; then
+  value=$(( $(cat "$FAKE_DIR/clock") + 10 ))
+  echo "$value" >"$FAKE_DIR/clock"
+  echo "$value"
+else
+  exec /usr/bin/date "$@"
+fi
+SH
+chmod +x "$TMP/bin/date"
 
 # --- herdr falso: registra a chamada e devolve o JSON nos caminhos que o tropa lê
 cat >"$TMP/bin/herdr" <<'SH'
@@ -64,8 +78,28 @@ case "$1 $2" in
   "agent get")
     if [ "${FAKE_AGENT_GONE:-}" = 1 ]; then herr agent_not_found "agente saiu"; fi
     if [ "$3" = ghost ]; then herr agent_not_found "agent target ghost not found"; fi
-    echo "{\"result\":{\"agent\":{\"name\":\"$3\",\"agent_status\":\"${FAKE_AGENT_STATUS:-done}\"}}}" ;;
-  "agent read") echo "tela de $3" ;;
+    if [ "${FAKE_CLOCK:-}" = 1 ] && [ ! -e "$FAKE_DIR/clock" ]; then /usr/bin/date +%s%3N >"$FAKE_DIR/clock"; fi
+    if [ -f "$FAKE_DIR/quiet-screen" ]; then mv "$FAKE_DIR/quiet-screen" "$FAKE_DIR/screen"; fi
+    status="${FAKE_AGENT_STATUS:-done}"
+    if [ -s "$FAKE_DIR/statuses" ]; then
+      status="$(head -n 1 "$FAKE_DIR/statuses")"
+      tail -n +2 "$FAKE_DIR/statuses" >"$FAKE_DIR/statuses.next"
+      mv "$FAKE_DIR/statuses.next" "$FAKE_DIR/statuses"
+    fi
+    echo "agent status $3 $status" >>"$HERDR_LOG"
+    echo "{\"result\":{\"agent\":{\"name\":\"$3\",\"agent_status\":\"$status\"}}}" ;;
+  "agent read")
+    if [ "${FAKE_FAIL_READ:-}" = 1 ]; then herr read_failed "leitura falhou"; fi
+    if [ -f "$FAKE_DIR/screen" ]; then cat "$FAKE_DIR/screen"; else
+      echo "tela de $3"
+      if [ "${FAKE_SCREEN_RETURN:-}" = 1 ]; then echo 'Hooks need review' >"$FAKE_DIR/screen"; fi
+    fi ;;
+  "agent send-keys")
+    if [[ "$4" = esc || "$4" = escape ]] && [ "${FAKE_SCREEN_STICKY:-}" != 1 ]; then
+      rm -f "$FAKE_DIR/screen"
+      if [ -f "$FAKE_DIR/next-screen" ]; then mv "$FAKE_DIR/next-screen" "$FAKE_DIR/screen"; fi
+    fi
+    echo '{"result":{}}' ;;
   "pane get") echo '{"result":{"pane":{"pane_id":"x"}}}' ;;
   "pane run")
     shift 3
@@ -267,10 +301,11 @@ rm -f "$WT1/sujeira.txt"
 # --- correção vai para a mesma sessão do executor
 printf '1. major a.cs:1 x\n' >"$TMP/fixes.md"
 fx="$("$TROPA" fix t1 ds-077 --file "$TMP/fixes.md")"
-jq -e '.same_session == true and .agent == "rex-t1-0-e1"' >/dev/null <<<"$fx" || fail "correção não voltou ao executor"
+jq -e '.same_session == true and .agent == "rex-t1-0-e1" and .screens_answered == []' >/dev/null <<<"$fx" || fail "correção não voltou ao executor"
 
 # --- Muse usa o TUI nativo do herdr e desliga o contexto pessoal estrangeiro.
 mu="$("$TROPA" deploy t1 cs-027 --dino muse --spec "$TMP/spec.md" --title CS-027)"
+grep -q "^agent send-keys $(jq -r '.agent' <<<"$mu") " "$HERDR_LOG" && fail "Muse recebeu tecla na abertura"
 [ "$(jq -r '.mode' <<<"$mu")" = agent ] || fail "muse devia rodar como agente"
 grep '^agent start ptero-t1-' "$HERDR_LOG" | grep -qF -- '--kind muse' || fail "kind muse ausente"
 grep '^agent start ptero-t1-' "$HERDR_LOG" | grep -qF -- '--no-foreign-personal-context' && fail "flag headless no TUI"
@@ -397,6 +432,225 @@ set -e
 [ "$(cat "$FAKE_DIR/lane")" = t5/cs-030/exec3 ] || fail "pane sem lane atualizada"
 "$TROPA" down t5 >/dev/null
 export TROPA_ROSTER="$TPL/roster.json"
+
+# --- telas de abertura: só Esc, antes do prompt, inclusive no unblock.
+jq -e '[.dinos[].startup_screens[]?.keys[] | . == "esc" or . == "escape"] | all' "$TPL/roster.json" >/dev/null \
+  || fail "template confirma alguma tela"
+"$TROPA" up screens --repo "$P" >/dev/null
+screen_state="$XDG_STATE_HOME/tropa/screens/state.json"
+panel() {
+  cat >"$FAKE_DIR/screen" <<'PANEL'
+Hooks need review
+4 hooks are new or changed.
+Hooks can run outside the sandbox after you trust them.
+› 1. Review hooks
+2. Trust all and continue
+3. Continue without trusting (hooks won't run)
+enter confirm · esc skip
+PANEL
+}
+assert_escape_before_prompt() {
+  local agent="$1" esc_line prompt_line
+  [ "$(grep -c "^agent send-keys $agent " "$HERDR_LOG")" = 1 ] || fail "teclas extras para $agent"
+  esc_line="$(grep -n "^agent send-keys $agent esc$" "$HERDR_LOG" | cut -d: -f1)"
+  prompt_line="$(grep -n "^agent prompt $agent " "$HERDR_LOG" | cut -d: -f1)"
+  [ -n "$esc_line" ] && [ -n "$prompt_line" ] && [ "$esc_line" -lt "$prompt_line" ] || fail "prompt antes do Esc para $agent"
+}
+panel
+hooks="$("$TROPA" deploy screens hooks --dino codex-personal --spec "$TMP/spec.md" --force 2>"$TMP/hooks.err")"
+grep -q 'tela codex-hooks-review respondida com esc' "$TMP/hooks.err" || fail "resposta sem aviso"
+assert_escape_before_prompt "$(jq -r '.agent' <<<"$hooks")"
+jq -e '.status == "running" and .prompt_sent == true and .screens_answered == ["codex-hooks-review"]' <<<"$hooks" >/dev/null || fail "resumo perdeu tela respondida"
+jq -e '.tasks.hooks.step | .status == "running" and .prompt_sent == true and .screens_answered == ["codex-hooks-review"]' "$screen_state" >/dev/null || fail "estado perdeu tela respondida"
+panel
+rc=0
+sticky="$(FAKE_SCREEN_STICKY=1 "$TROPA" deploy screens sticky --dino codex-personal --spec "$TMP/spec.md" --force)" || rc=$?
+[ "$rc" = 4 ] || fail "tela persistente devolveu $rc"
+jq -e '.status == "blocked" and .prompt_sent == false and .error == "startup_screen"' <<<"$sticky" >/dev/null || fail "tela persistente não bloqueou"
+sa="$(jq -r '.agent' <<<"$sticky")"
+[ "$(grep -c "^agent send-keys $sa esc$" "$HERDR_LOG")" = 1 ] || fail "repetiu Esc sem a tela sumir"
+grep -q "^agent prompt $sa " "$HERDR_LOG" && fail "prompt na tela persistente"
+for target in step exec; do
+  prompt_args=()
+  if [ "$target" = exec ]; then prompt_args=(--exec); fi
+  before="$(wc -l <"$HERDR_LOG")"
+  rc=0
+  FAKE_SCREEN_STICKY=1 "$TROPA" prompt screens sticky "${prompt_args[@]}" "2 x" >"$TMP/prompt-$target.out" 2>"$TMP/prompt-$target.err" || rc=$?
+  [ "$rc" != 0 ] || fail "prompt $target na sessão sem prompt passou"
+  grep -q 'tropa unblock screens sticky' "$TMP/prompt-$target.err" || fail "prompt sem instrução unblock"
+  tail -n +"$((before+1))" "$HERDR_LOG" >"$TMP/prompt-$target.log"
+  grep -qE '^agent (read|prompt|send-keys) ' "$TMP/prompt-$target.log" && fail "prompt $target tocou na tela"
+done
+rc=0
+FAKE_SCREEN_STICKY=1 "$TROPA" unblock screens sticky >"$TMP/sticky-unblock.json" || rc=$?
+[ "$rc" = 4 ] || fail "unblock de tela persistente passou"
+jq -e '.error == "startup_screen"' "$TMP/sticky-unblock.json" >/dev/null || fail "unblock perdeu erro"
+grep -q "^agent prompt $sa " "$HERDR_LOG" && fail "unblock digitou na tela persistente"
+"$TROPA" prompt screens sticky --resend | jq -e '.resent == true and .status == "running"' >/dev/null || fail "unblock não respondeu à tela"
+[ "$(grep -c "^agent send-keys $sa esc$" "$HERDR_LOG")" = 3 ] || fail "unblock não mandou Esc"
+grep -q "^agent prompt $sa You are the implementer" "$HERDR_LOG" || fail "prompt salvo não reenviado"
+jq -e '.tasks.sticky.step.screens_answered == ["codex-hooks-review", "codex-hooks-review", "codex-hooks-review"]
+  and .tasks.sticky.history[-1].screens_answered == .tasks.sticky.step.screens_answered' "$screen_state" >/dev/null || fail "unblock não acumulou telas"
+# A forma singular também casa, mesmo quando start diz agent_not_ready.
+echo '1 hook needs review before it can run.' >"$FAKE_DIR/screen"
+recovered="$(FAKE_FAIL_START=1 "$TROPA" deploy screens recovered --dino codex-exato --spec "$TMP/spec.md" --force)"
+assert_escape_before_prompt "$(jq -r '.agent' <<<"$recovered")"
+jq -e '.status == "running" and .prompt_sent == true and .error == "" and .screens_answered == ["codex-hooks-review"]' <<<"$recovered" >/dev/null || fail "não recuperou agent_not_ready"
+# Roster instalado antigo continua seguro nas duas formas do texto.
+jq 'del(.dinos["codex-exato"].startup_screens, .dinos["codex-personal"].startup_screens)' "$TPL/roster.json" >"$TMP/old-roster.json"
+for form in plural singular; do
+  panel
+  if [ "$form" = singular ]; then echo '1 hook needs review before it can run.' >"$FAKE_DIR/screen"; fi
+  rc=0
+  old="$(TROPA_ROSTER="$TMP/old-roster.json" "$TROPA" deploy screens "old-$form" --dino codex-personal --spec "$TMP/spec.md" --force)" || rc=$?
+  [ "$rc" = 4 ] || fail "roster antigo não bloqueou $form"
+  jq -e '.status == "blocked" and .prompt_sent == false and .error == "trust_screen" and .screens_answered == []' <<<"$old" >/dev/null || fail "roster antigo perdeu bloqueio"
+  oa="$(jq -r '.agent' <<<"$old")"
+  grep -q "^agent prompt $oa " "$HERDR_LOG" && fail "roster antigo digitou na tela"
+  grep -q "^agent send-keys $oa " "$HERDR_LOG" && fail "roster antigo enviou tecla"
+done
+rm -f "$FAKE_DIR/screen"
+rc=0
+unread="$(FAKE_FAIL_READ=1 "$TROPA" deploy screens unread --dino codex-exato --spec "$TMP/spec.md" --force)" || rc=$?
+[ "$rc" = 4 ] || fail "falha de leitura não bloqueou"
+jq -e '.error == "startup_screen" and .prompt_sent == false' <<<"$unread" >/dev/null || fail "falha de leitura perdeu erro"
+grep -q "^agent prompt $(jq -r '.agent' <<<"$unread") " "$HERDR_LOG" && fail "prompt após falha de leitura"
+
+# A quietude precisa recomeçar depois do working, mesmo tendo visto idle.
+panel
+printf 'idle\nworking\ndone\ndone\ndone\ndone\n' >"$FAKE_DIR/statuses"
+quiet="$(FAKE_CLOCK=1 TROPA_STARTUP_IDLE_MS=10000 TROPA_STARTUP_QUIET_MS=30 "$TROPA" deploy screens quiet --dino codex-exato --spec "$TMP/spec.md" --force)"
+[ ! -s "$FAKE_DIR/statuses" ] || fail "digitou antes da quietude contínua"
+qa="$(jq -r '.agent' <<<"$quiet")"
+awk -v a="$qa" '$1 == "agent" && $2 == "status" && $3 == a {
+  if ($4 == "working") {working=1; later=0} else if (working) later++
+} $1 == "agent" && $2 == "prompt" && $3 == a {if (!working || later < 4) exit 1; found=1}
+END {if (!found) exit 1}' "$HERDR_LOG" || fail "prompt antes dos gets de quietude"
+rm -f "$FAKE_DIR/clock"
+assert_escape_before_prompt "$(jq -r '.agent' <<<"$quiet")"
+# Ao esgotar o prazo, avisa e segue; unblock não pode marcar envio sem enviar.
+panel
+rc=0
+pending="$(FAKE_SCREEN_STICKY=1 "$TROPA" deploy screens idle-timeout --dino codex-personal --spec "$TMP/spec.md" --force 2>/dev/null)" || rc=$?
+[ "$rc" = 4 ] || fail "fixture de quietude não bloqueou"
+before="$(wc -l <"$HERDR_LOG")"
+FAKE_AGENT_STATUS=working "$TROPA" unblock screens idle-timeout >"$TMP/idle-unblock.json" 2>"$TMP/idle-unblock.err"
+jq -e '.resent == false and .status == "running"' "$TMP/idle-unblock.json" >/dev/null || fail "prazo de quietude reenviou prompt"
+grep -q 'prazo para o agente ficar quieto esgotado' "$TMP/idle-unblock.err" || fail "prazo sem aviso"
+grep -q 'NÃO foi reenviado' "$TMP/idle-unblock.err" || fail "não avisou prompt não reenviado"
+grep -q "^agent prompt $(jq -r '.agent' <<<"$pending") " "$HERDR_LOG" && fail "reenviou para agente trabalhando"
+tail -n +"$((before+1))" "$HERDR_LOG" >"$TMP/working.log"
+grep -qE '^agent (read|send-keys) ' "$TMP/working.log" && fail "leu tela ou mandou tecla enquanto trabalhava"
+rm -f "$FAKE_DIR/screen"
+
+# Sem declaração: exatamente a leitura de screen_blocked entre start e prompt.
+plain="$("$TROPA" deploy screens plain --dino grok --spec "$TMP/spec.md" --force)"
+pa="$(jq -r '.agent' <<<"$plain")"
+awk -v a="$pa" '$1=="agent" && $3==a {
+  if ($2=="start") active=1
+  if (active && $2=="read") reads++
+  if (active && $2=="send-keys") keys++
+  if ($2=="prompt") {found=1; active=0}
+} END {exit !(found && reads==1 && keys==0)}' "$HERDR_LOG" || fail "lane sem telas teve chamadas extras"
+grep -qF 'TROPA_PANE_BUSY_RETRY_S:-60' "$TROPA" || fail "budget padrão não é 60"
+
+panel
+rc=0
+still="$(FAKE_FAIL_START=1 FAKE_AGENT_STATUS=blocked "$TROPA" deploy screens still --dino codex-personal --spec "$TMP/spec.md" --force)" || rc=$?
+[ "$rc" = 4 ] || fail "agent_not_ready ainda blocked recuperou"
+jq -e '.status == "blocked" and .prompt_sent == false and .error == "agent_not_ready" and .screens_answered == ["codex-hooks-review"]' <<<"$still" >/dev/null || fail "AC3b perdeu estado"
+grep -q "^agent prompt $(jq -r '.agent' <<<"$still") " "$HERDR_LOG" && fail "prompt após AC3b"
+
+jq '.dinos["codex-personal"].startup_screens += [{name:"second", match:"Second panel", keys:["esc"], note:"Segunda tela."}]' "$TPL/roster.json" >"$TMP/two-roster.json"
+for phase in settle quiet; do
+  panel
+  if [ "$phase" = settle ]; then echo 'Second panel' >"$FAKE_DIR/next-screen"; else echo 'Second panel' >"$FAKE_DIR/quiet-screen"; fi
+  two="$(TROPA_ROSTER="$TMP/two-roster.json" "$TROPA" deploy screens "two-$phase" --dino codex-personal --spec "$TMP/spec.md" --force)"
+  jq -e '.prompt_sent == true and .screens_answered == ["codex-hooks-review", "second"]' <<<"$two" >/dev/null || fail "não respondeu duas telas em $phase"
+  ta="$(jq -r '.agent' <<<"$two")"
+  awk -v a="$ta" '$1=="agent" && $3==a {
+    if ($2=="send-keys") {if ($4!="esc") exit 1; keys++}
+    if ($2=="prompt") {if (keys!=2) exit 1; found=1}
+  } END {if (!found) exit 1}' "$HERDR_LOG" || fail "ordem das telas em $phase"
+  jq -e --arg t "two-$phase" '.tasks[$t].step.screens_answered == ["codex-hooks-review", "second"]' "$screen_state" >/dev/null || fail "estado perdeu segunda tela"
+done
+for bound in default 2; do
+  panel
+  rc=0
+  if [ "$bound" = default ]; then
+    recurring="$(FAKE_SCREEN_RETURN=1 TROPA_STARTUP_IDLE_MS=10000 timeout 30 "$TROPA" deploy screens "repeat-$bound" --dino codex-personal --spec "$TMP/spec.md" --force)" || rc=$?
+    expected=3
+  else
+    recurring="$(TROPA_STARTUP_MAX_ANSWERS=2 FAKE_SCREEN_RETURN=1 TROPA_STARTUP_IDLE_MS=10000 timeout 30 "$TROPA" deploy screens "repeat-$bound" --dino codex-personal --spec "$TMP/spec.md" --force)" || rc=$?
+    expected=2
+  fi
+  [ "$rc" = 4 ] || fail "tela recorrente não bloqueou"
+  jq -e '.error == "startup_screen" and .prompt_sent == false' <<<"$recurring" >/dev/null || fail "recorrência perdeu erro"
+  ra="$(jq -r '.agent' <<<"$recurring")"
+  [ "$(grep -c "^agent send-keys $ra esc$" "$HERDR_LOG")" = "$expected" ] || fail "limite de respostas incorreto"
+  grep -q "^agent prompt $ra " "$HERDR_LOG" && fail "prompt na recorrência"
+done
+# Recusa fix sem ler a tela, inclusive consultando o histórico do agente.
+before="$(wc -l <"$HERDR_LOG")"
+rc=0
+"$TROPA" fix screens repeat-2 --file "$TMP/fixes.md" --force >"$TMP/fix-blocked.out" 2>"$TMP/fix-blocked.err" || rc=$?
+[ "$rc" != 0 ] || fail "fix na sessão sem prompt passou"
+grep -q 'tropa unblock screens repeat-2' "$TMP/fix-blocked.err" || fail "fix sem instrução unblock"
+tail -n +"$((before+1))" "$HERDR_LOG" >"$TMP/fix-blocked.log"
+grep -qE '^agent (read|prompt|send-keys) ' "$TMP/fix-blocked.log" && fail "fix tocou na tela"
+rm -f "$FAKE_DIR/screen"
+review="$("$TROPA" review screens repeat-2 --force)"
+echo 'NO FINDINGS' >"$(jq -r '.expect' <<<"$review")"
+"$TROPA" wait screens repeat-2 --timeout 1000 --close >/dev/null
+before="$(wc -l <"$HERDR_LOG")"
+rc=0
+"$TROPA" fix screens repeat-2 --file "$TMP/fixes.md" --force >"$TMP/fix-after-review.out" 2>"$TMP/fix-after-review.err" || rc=$?
+[ "$rc" != 0 ] || fail "fix após revisão ignorou histórico do executor"
+grep -q 'tropa unblock screens repeat-2' "$TMP/fix-after-review.err" || fail "fix após revisão sem instrução unblock"
+tail -n +"$((before+1))" "$HERDR_LOG" >"$TMP/fix-after-review.log"
+grep -q "^agent prompt $ra " "$TMP/fix-after-review.log" && fail "fix digitou no executor pendente após revisão"
+
+# O erro original é agent_not_ready, distinto de startup_screen.
+before="$(wc -l <"$HERDR_LOG")"
+rc=0
+FAKE_AGENT_GONE=1 "$TROPA" unblock screens still >"$TMP/gone.out" 2>"$TMP/gone.err" || rc=$?
+[ "$rc" != 0 ] && [ "$rc" != 4 ] || fail "agente sumido virou tela bloqueada"
+grep -q 'sumiu' "$TMP/gone.err" || fail "sumido sem diagnóstico"
+jq -e '.tasks.still.step.error == "agent_not_ready" and .tasks.still.history[-1].error == "agent_not_ready"' "$screen_state" >/dev/null || fail "sumido sobrescreveu erro"
+tail -n +"$((before+1))" "$HERDR_LOG" >"$TMP/gone.log"
+grep -qE '^agent (read|send-keys|prompt) ' "$TMP/gone.log" && fail "sumido leu tela"
+# Trabalha brevemente, fica quieto e só então responde à tela e reenvia.
+printf 'working\nworking\ndone\ndone\ndone\ndone\n' >"$FAKE_DIR/statuses"
+panel
+FAKE_CLOCK=1 "$TROPA" unblock screens still >"$TMP/brief.json"
+rm -f "$FAKE_DIR/clock"
+jq -e '.resent == true and .status == "running"' "$TMP/brief.json" >/dev/null || fail "working breve perdeu prompt"
+grep -q "^agent prompt $(jq -r '.agent' <<<"$still") You are the implementer" "$HERDR_LOG" || fail "working breve perdeu texto salvo"
+rm -f "$FAKE_DIR/statuses" "$FAKE_DIR/screen"
+
+# Uma correção na sessão existente não deve interpretar o transcript como abertura.
+for dino in codex-personal grok; do
+  task="fix-transcript-$dino"
+  deployed="$("$TROPA" deploy screens "$task" --dino "$dino" --spec "$TMP/spec.md" --force)"
+  echo 'relatorio' >"$(jq -r '.expect' <<<"$deployed")"
+  "$TROPA" wait screens "$task" --timeout 1000 >/dev/null
+  rc=0
+  failed_fix="$(FAKE_FAIL_PROMPT=1 "$TROPA" fix screens "$task" --file "$TMP/fixes.md" --force)" || rc=$?
+  [ "$rc" = 4 ] || fail "fixture de fix não bloqueou"
+  jq -e '.same_session == true and .status == "blocked" and .prompt_sent == false' <<<"$failed_fix" >/dev/null || fail "fixture de fix inválida"
+  panel
+  if [ "$dino" = grok ]; then echo 'Do you trust the files in this folder?' >"$FAKE_DIR/screen"; fi
+  before="$(wc -l <"$HERDR_LOG")"
+  rc=0
+  FAKE_SCREEN_STICKY=1 "$TROPA" unblock screens "$task" >"$TMP/fix-unblock.json" || rc=$?
+  [ "$rc" = 0 ] || fail "unblock interpretou transcript do fix como abertura ($dino)"
+  jq -e '.resent == true and .status == "running"' "$TMP/fix-unblock.json" >/dev/null || fail "fix não reenviado"
+  tail -n +"$((before+1))" "$HERDR_LOG" >"$TMP/fix-unblock.log"
+  grep -qE '^agent (read|send-keys) ' "$TMP/fix-unblock.log" && fail "unblock examinou transcript do fix"
+  saved="$(jq -r --arg t "$task" '.tasks[$t].step.prompt_file' "$screen_state")"
+  grep -qF "agent prompt $(jq -r '.agent' <<<"$deployed") $(head -n 1 "$saved")" "$TMP/fix-unblock.log" || fail "fix perdeu texto salvo"
+  rm -f "$FAKE_DIR/screen"
+done
 
 # --- busy transitório, prazo vencido e painel reaproveitado.
 "$TROPA" up retry --repo "$P" >/dev/null

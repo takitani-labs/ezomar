@@ -365,7 +365,91 @@ pretrust_kimi() { # <dino> <worktree>
 screen_blocked() { # <agente>
   local out
   out="$("$HERDR" agent read "$1" --source visible 2>/dev/null || true)"
-  grep -qiE 'trust this folder|do you trust|trust this (directory|workspace|project)' <<<"$out"
+  grep -qiE 'trust this folder|do you trust|trust this (directory|workspace|project)|hooks need review|hooks are new or changed|hook needs review before it can run' <<<"$out"
+}
+
+# Usa entries, poll e answer_counts locais de settle_startup (escopo dinâmico).
+# Uma resposta só termina depois de a tela desaparecer.
+answer_startup_screen() { # <agente>
+  local entry match name note key keys clear_deadline
+  SCREEN_ANSWERED=false
+  hcall agent read "$1" --source visible || return 1
+  while IFS= read -r entry; do
+    match="$(jq -r '.match' <<<"$entry")"
+    grep -qiE -- "$match" <<<"$HOUT" || continue
+    name="$(jq -r '.name' <<<"$entry")"
+    [ "${answer_counts[$name]:-0}" -lt "${TROPA_STARTUP_MAX_ANSWERS:-3}" ] || return 1
+    answer_counts[$name]=$(( ${answer_counts[$name]:-0} + 1 ))
+    note="$(jq -r '.note' <<<"$entry")"
+    keys="$(jq -r '.keys | join(",")' <<<"$entry")"
+    while IFS= read -r key; do
+      hcall agent send-keys "$1" "$key" || return 1
+      sleep "${TROPA_KEY_DELAY:-1}"
+    done < <(jq -r '.keys[]' <<<"$entry")
+    SCREENS_ANSWERED="${SCREENS_ANSWERED:+$SCREENS_ANSWERED,}$name"
+    warn "$1: tela $name respondida com $keys. $note"
+    clear_deadline=$(( $(date +%s%3N) + ${TROPA_STARTUP_CLEAR_MS:-5000} ))
+    while :; do
+      hcall agent read "$1" --source visible || return 1
+      grep -qiE -- "$match" <<<"$HOUT" || break
+      [ "$(date +%s%3N)" -lt "$clear_deadline" ] || return 1
+      sleep "$poll"
+    done
+    SCREEN_ANSWERED=true
+    break
+  done < <(jq -c '.[]' <<<"$entries")
+}
+
+# Sem scan, espera somente pelo status: nunca interrompe um turno trabalhando.
+# Retorna 2 no prazo, 1 em erro de leitura e 0 após quietude contínua.
+wait_startup_quiet() { # <agente> [scan]
+  local quiet_since="" idle_deadline live now_ms
+  local poll="${poll:-0.250}"
+  poll="$(awk -v ms="${TROPA_STARTUP_POLL_MS:-250}" 'BEGIN {printf "%.3f", ms / 1000}')"
+  idle_deadline=$(( $(date +%s%3N) + ${TROPA_STARTUP_IDLE_MS:-20000} ))
+  while :; do
+    hcall agent get "$1" || return 1
+    live="$(jq -r '.result.agent.agent_status // "working"' <<<"$HOUT")"
+    if [ "${2:-}" = scan ]; then
+      answer_startup_screen "$1" || return 1
+      if [ "$SCREEN_ANSWERED" = true ]; then quiet_since=""; fi
+    fi
+    now_ms="$(date +%s%3N)"
+    if [ "$live" = working ]; then
+      quiet_since=""
+    else
+      quiet_since="${quiet_since:-$now_ms}"
+      [ "$((now_ms - quiet_since))" -lt "${TROPA_STARTUP_QUIET_MS:-2000}" ] || return 0
+    fi
+    [ "$now_ms" -lt "$idle_deadline" ] || return 2
+    sleep "$poll"
+  done
+}
+
+# Responde só às telas declaradas no roster; o chamador lê SCREENS_ANSWERED.
+settle_startup() { # <agente> <dino>
+  SCREENS_ANSWERED=""
+  local entries deadline poll rc=0 settle="${TROPA_STARTUP_SETTLE_MS:-3000}"
+  local -A answer_counts=()
+  entries="$(jq -c --arg d "$2" '[.dinos[$d].startup_screens // [] | .[]
+    | select((.match | type) == "string" and (.match | length) > 0
+      and (.keys | type) == "array" and (.keys | length) > 0)]' "$ROSTER")"
+  [ "$entries" != '[]' ] || return 0
+  poll="$(awk -v ms="${TROPA_STARTUP_POLL_MS:-250}" 'BEGIN {printf "%.3f", ms / 1000}')"
+  deadline=$(( $(date +%s%3N) + settle ))
+  while :; do
+    answer_startup_screen "$1" || return 1
+    if [ "$SCREEN_ANSWERED" = true ]; then deadline=$(( $(date +%s%3N) + settle )); fi
+    [ "$(date +%s%3N)" -lt "$deadline" ] || break
+    sleep "$poll"
+  done
+  [ -n "$SCREENS_ANSWERED" ] || return 0
+  wait_startup_quiet "$1" scan || rc=$?
+  if [ "$rc" = 2 ]; then
+    warn "$1: prazo para o agente ficar quieto esgotado; seguindo após responder à tela."
+    return 0
+  fi
+  return "$rc"
 }
 
 agent_exit() { # <agente> <dino> <painel>
@@ -575,10 +659,11 @@ guard_export_line() { # <arquivo> <número>
 }
 
 # A marca pode chegar antes de o shell voltar ao prompt. Só esse erro merece
-# nova tentativa; HOUT conserva a última resposta para o caminho de bloqueio.
+# nova tentativa por até 60 s, como o timeout de prontidão; HOUT conserva a
+# última resposta para o caminho de bloqueio.
 agent_start_retry() {
   local deadline now_ms budget_ms
-  budget_ms="$(awk -v s="${TROPA_PANE_BUSY_RETRY_S:-15}" 'BEGIN {printf "%.0f", s * 1000}')"
+  budget_ms="$(awk -v s="${TROPA_PANE_BUSY_RETRY_S:-60}" 'BEGIN {printf "%.0f", s * 1000}')"
   deadline=$(( $(date +%s%3N) + budget_ms ))
   while ! hcall agent start "$@"; do
     [ "$(herr)" = agent_pane_busy ] || return 1
@@ -657,6 +742,7 @@ ensure_env_dirs() {
 launch_session() {
   local effort model mode tab="" pane="" agent="" session="" status=running sent=true err=""
   local log rcf last runner pidf promptf kv kind guard=false step_timeout
+  local screens="" start_ok=false start_msg=""
   local -a envs=() genv=() eargs=() args=()
 
   effort="$(resolve_effort "$L_DINO" "$L_LEVEL")"
@@ -732,10 +818,33 @@ launch_session() {
   if [ "$mode" = agent ]; then
     agent="$(agent_name "$L_DINO" "$L_RUN" "$L_IDX" "$L_STEP")"
     mapfile -d '' -t args < <(dino_args "$L_DINO" tui)
-    if ! agent_start_retry "$agent" --kind "$kind" --pane "$pane" --timeout 60000 -- "${args[@]}"; then
+    SCREENS_ANSWERED=""
+    if agent_start_retry "$agent" --kind "$kind" --pane "$pane" --timeout 60000 -- "${args[@]}"; then
+      start_ok=true
+      if ! settle_startup "$agent" "$L_DINO"; then
+        err=startup_screen
+        status=blocked sent=false
+      fi
+    else
       err="$(herr)"
-      warn "agent start $agent: $(herr_msg). Leia a tela (tropa read $L_RUN $L_TASK), responda e rode: tropa unblock $L_RUN $L_TASK"
-      status=blocked sent=false
+      start_msg="$(herr_msg)"
+      if [ "$err" = agent_not_ready ] && hcall agent get "$agent"; then
+        if settle_startup "$agent" "$L_DINO" && [ -n "$SCREENS_ANSWERED" ] \
+          && hcall agent get "$agent" \
+          && [ "$(jq -r '.result.agent.agent_status' <<<"$HOUT")" != blocked ]; then
+          start_ok=true err=""
+        fi
+      fi
+      if [ "$start_ok" = false ]; then
+        warn "agent start $agent: $start_msg. Leia a tela (tropa read $L_RUN $L_TASK), responda e rode: tropa unblock $L_RUN $L_TASK"
+        status=blocked sent=false
+      fi
+    fi
+    screens="$SCREENS_ANSWERED"
+    if [ "$status" = blocked ]; then
+      if [ "$err" = startup_screen ]; then
+        warn "$agent: a tela de abertura não foi resolvida. Leia (tropa read $L_RUN $L_TASK) e rode: tropa unblock $L_RUN $L_TASK"
+      fi
     elif screen_blocked "$agent"; then
       err=trust_screen
       warn "$agent abriu com tela de confiança. Leia (tropa read $L_RUN $L_TASK), responda e rode: tropa unblock $L_RUN $L_TASK"
@@ -782,10 +891,11 @@ launch_session() {
     --arg rc "$rcf" --arg log "$log" --arg effort "$effort" --arg model "$model" --arg status "$status" \
     --arg fp "${L_FP:-}" --arg session "$session" --arg at "$(now)" --argjson epoch "$(date +%s)" \
     --arg reused "${L_REUSE_PANE:-}" --arg promptf "$promptf" --argjson sent "$sent" --arg pidf "$pidf" \
-    --arg err "$err" --argjson guard "$guard" --argjson to "$step_timeout" \
+    --arg screens "$screens" --arg err "$err" --argjson guard "$guard" --argjson to "$step_timeout" \
     '{name: $name, kind: $kind, dino: $dino, mode: $mode, agent: $agent, tab: $tab, pane: $pane,
       expect: $expect, last: $last, rc: $rc, log: $log, effort: $effort, model: $model,
       status: $status, fingerprint: $fp, session: $session, started_at: $at, started_epoch: $epoch,
+      screens_answered: ($screens | split(",")),
       reused_pane: ($reused != ""), prompt_file: $promptf, prompt_sent: $sent,
       pid_file: (if $mode == "agent" then "" else $pidf end), error: $err, guard: $guard,
       timeout_s: (if $mode == "agent" then null else $to end)}')"
@@ -812,7 +922,7 @@ launch_session() {
   jq -n --argjson s "$stepjson" --arg task "$L_TASK" --arg wt "$L_WT" \
     '{task: $task, step: $s.name, dino: $s.dino, mode: $s.mode, effort: $s.effort, model: $s.model, agent: $s.agent,
       tab: $s.tab, pane: $s.pane, worktree: $wt, expect: $s.expect, status: $s.status,
-      prompt_sent: $s.prompt_sent, error: $s.error, guard: $s.guard}'
+      screens_answered: $s.screens_answered, prompt_sent: $s.prompt_sent, error: $s.error, guard: $s.guard}'
   ws_tokens "$L_RUN"
   if [ "$status" = blocked ]; then return "$EXIT_BLOCKED"; fi
   return 0
@@ -1088,6 +1198,9 @@ cmd_fix() {
   fi
   if [ -n "${agent:-}" ] && uses_herdr "$run" && hcall agent get "$agent" \
     && [ "$(jq -r '.result.agent.agent_status // "unknown"' <<<"$HOUT")" != unknown ]; then
+    if [ "$(st "$run" '[.tasks[$t].history[] | select(.agent == $a)] | last | .prompt_sent' --arg t "$task" --arg a "$agent")" = false ]; then
+      die "o agente $agent ainda aguarda o prompt; responda à tela e rode tropa unblock $run $task primeiro"
+    fi
     # Um processo já aberto conserva o TROPA_LANE da execução original: não
     # existe export no shell que altere o ambiente dele. A trava continua ativa
     # na correção da mesma sessão; só um novo agent start recebe outro passo.
@@ -1108,11 +1221,11 @@ cmd_fix() {
       '{name: $name, kind: "fix", dino: $dino, mode: "agent", agent: $agent, tab: $tab, pane: $pane,
         expect: $expect, last: "", rc: "", log: "", effort: $effort, model: $model, status: $status, fingerprint: "",
         session: "", started_at: $at, started_epoch: $epoch, reused_pane: true, prompt_file: $promptf,
-        prompt_sent: $sent, pid_file: "", error: $err}')"
+        screens_answered: [], prompt_sent: $sent, pid_file: "", error: $err}')"
     st_update "$run" '.tasks[$t].step = $s | .tasks[$t].history += [$s] | .tasks[$t].phase = $s.name
         | .tasks[$t].tabs |= map(if .agent == $s.agent then .step = $s.name else . end)' \
       --arg t "$task" --argjson s "$stepjson"
-    jq -n --argjson s "$stepjson" --arg task "$task" '{task: $task, step: $s.name, dino: $s.dino, mode: "agent", agent: $s.agent, expect: $s.expect, status: $s.status, prompt_sent: $s.prompt_sent, same_session: true}'
+    jq -n --argjson s "$stepjson" --arg task "$task" '{task: $task, step: $s.name, dino: $s.dino, mode: "agent", agent: $s.agent, expect: $s.expect, status: $s.status, prompt_sent: $s.prompt_sent, screens_answered: $s.screens_answered, same_session: true}'
     ws_tokens "$run"
     if [ "$status" = blocked ]; then return "$EXIT_BLOCKED"; fi
     return 0
@@ -1300,12 +1413,48 @@ cmd_unblock() {
   promptf="$(tget "$run" "$task" '.step.prompt_file')"
   hcall agent get "$agent" || die "o agente $agent sumiu ($(herr_msg)); recolha (tropa recall $run $task) e mande de novo"
   live="$(jq -r '.result.agent.agent_status // "unknown"' <<<"$HOUT")"
+  local already_working=false quiet_rc=0
+  if [ "$sent" = false ] && [ "$live" = working ]; then
+    wait_startup_quiet "$agent" || quiet_rc=$?
+    if [ "$quiet_rc" = 1 ]; then
+      die "o agente $agent sumiu ($(herr_msg)); recolha (tropa recall $run $task) e mande de novo"
+    elif [ "$quiet_rc" = 2 ]; then
+      already_working=true
+      warn "$agent: prazo para o agente ficar quieto esgotado; o prompt salvo NÃO foi reenviado porque o agente já estava trabalhando."
+    else
+      live="$(jq -r '.result.agent.agent_status // "unknown"' <<<"$HOUT")"
+    fi
+  fi
+  # Só o passo que abriu o agente tem telas de abertura; fixes reutilizam o TUI.
+  if [ "$sent" = false ] && [ "$already_working" = false ] \
+    && [ "$(st "$run" '[.tasks[$t].history[:-1][] | select(.agent == $a)] | length' --arg t "$task" --arg a "$agent")" = 0 ]; then
+    local startup_err=""
+    if ! settle_startup "$agent" "$(tget "$run" "$task" '.step.dino')"; then
+      startup_err=startup_screen
+    fi
+    st_update "$run" '.tasks[$t].step.screens_answered = ((.tasks[$t].step.screens_answered // []) + ($screens | split(",")))
+      | .tasks[$t].history[-1].screens_answered = .tasks[$t].step.screens_answered' \
+      --arg t "$task" --arg screens "$SCREENS_ANSWERED"
+    if [ -z "$startup_err" ] && screen_blocked "$agent"; then startup_err=trust_screen; fi
+    if [ -n "$startup_err" ]; then
+      warn "$agent: a tela de abertura não foi resolvida. Leia (tropa read $run $task) e rode: tropa unblock $run $task"
+      st_update "$run" '.tasks[$t].step += {status: "blocked", prompt_sent: false, error: $e}
+        | .tasks[$t].history[-1] = .tasks[$t].step' --arg t "$task" --arg e "$startup_err"
+      jq -n --arg t "$task" --arg a "$agent" --arg e "$startup_err" \
+        '{task: $t, agent: $a, status: "blocked", prompt_sent: false, resent: false, error: $e}'
+      return "$EXIT_BLOCKED"
+    fi
+  fi
+  if [ "$already_working" = false ]; then
+    hcall agent get "$agent" || die "o agente $agent sumiu ($(herr_msg)); recolha (tropa recall $run $task) e mande de novo"
+    live="$(jq -r '.result.agent.agent_status // "unknown"' <<<"$HOUT")"
+  fi
   if [ "$live" = blocked ]; then
     warn "$agent continua travado numa tela; responda com herdr agent send-keys $agent <tecla> e rode de novo"
     jq -n --arg t "$task" --arg a "$agent" '{task: $t, agent: $a, status: "blocked", live: "blocked"}'
     return "$EXIT_BLOCKED"
   fi
-  if [ "$sent" = false ] && [ "$live" != working ]; then
+  if [ "$sent" = false ] && [ "$already_working" = false ]; then
     [ -s "$promptf" ] || die "o prompt do passo não está em $promptf"
     if ! hcall agent prompt "$agent" "$(cat -- "$promptf")" --wait --until working --until "done" --until blocked --timeout 120000; then
       warn "agent prompt $agent: $(herr_msg)"
@@ -1343,6 +1492,9 @@ cmd_prompt() {
     agent="$(tget "$run" "$task" '.step.agent')"
   fi
   [ -n "$agent" ] || die "nenhum agente interativo vivo em $task"
+  if [ "$(st "$run" '[.tasks[$t].history[] | select(.agent == $a)] | last | .prompt_sent' --arg t "$task" --arg a "$agent")" = false ]; then
+    die "o agente $agent ainda aguarda o prompt; responda à tela e rode tropa unblock $run $task primeiro"
+  fi
   hcall agent prompt "$agent" "$*" --wait --until working --until "done" --until blocked --timeout 120000 \
     || die "agent prompt $agent: $(herr_msg)"
   st_update "$run" '.tasks[$t].step.status = "running"' --arg t "$task"

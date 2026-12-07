@@ -54,6 +54,14 @@
       "cross_required": false,
       "agent_prefix": "rex",
       "kind": "codex",
+      "startup_screens": [
+        {
+          "name": "codex-hooks-review",
+          "match": "hooks need review|hooks are new or changed|hook needs review before it can run",
+          "keys": ["esc"],
+          "note": "Esc pula sem confiar; confiar nos hooks é decisão do usuário."
+        }
+      ],
       "auth": "$HOME/.codex-profiles/exato/auth.json",
       "usage": "codex-exato.json",
       "model": "gpt-6-astra",
@@ -114,6 +122,14 @@
       "cross_required": false,
       "agent_prefix": "raptor",
       "kind": "codex",
+      "startup_screens": [
+        {
+          "name": "codex-hooks-review",
+          "match": "hooks need review|hooks are new or changed|hook needs review before it can run",
+          "keys": ["esc"],
+          "note": "Esc pula sem confiar; confiar nos hooks é decisão do usuário."
+        }
+      ],
       "auth": "$HOME/.codex-profiles/personal/auth.json",
       "usage": "codex.json",
       "model": "gpt-6-astra",
