@@ -26,11 +26,85 @@ install_integration() { # $1=rótulo, resto=comando
 CODEX_ROOT="$HOME/.codex-profiles"
 CODEX_DEFAULT="${EZOMAR_CODEX_DEFAULT:-personal}"
 
+# One entry in the shared hooks.json serves every account. A herdr install run
+# with another CODEX_HOME (~/.codex, another profile) appends its own group, and
+# each extra group reports every session start to herdr again and adds hooks
+# that every account has to trust (Codex keys trust by CODEX_HOME path). Only
+# whole groups made of herdr state hooks are removed; mixed groups and the
+# other events keep their content and order.
+dedupe_codex_hooks() (
+  local source="$CODEX_ROOT/$CODEX_DEFAULT/hooks.json"
+  local real tmp removed backup definitions
+  [ -e "$source" ] || return 0
+  real="$(readlink -f -- "$source")" || return 1
+  tmp="$(mktemp "${real}.tmp.XXXXXX")" || return 1
+  trap 'rm -f -- "$tmp"' EXIT
+
+  # Match the whole command, so an echo or a comment naming the script is not
+  # taken for a hook. The path is compared literally, not resolved: ~/.codex
+  # may point at the default profile, but Codex still keys its trust by it.
+  definitions=$(cat <<'JQ'
+    def state_path:
+      if .type? == "command" and (.command? | type) == "string" then
+        [.command | capture("^bash[ \\t]+(?:'(?<single>[^']+/herdr-agent-state\\.sh)'|\"(?<double>[^\"$`\\\\]+/herdr-agent-state\\.sh)\"|(?<bare>[^; &|<>$`()'\"\\s]+/herdr-agent-state\\.sh))[ \\t]+session[ \\t]*\\z")
+          | .single // .double // .bare][0]
+      else null end;
+    def paths: [.hooks[]? | state_path];
+    def default_group:
+      paths as $p | ($p | length) > 0 and all($p[]; . == $default);
+    def foreign_group:
+      paths as $p | ($p | length) > 0 and all($p[]; . != null and . != $default);
+JQ
+  )
+  if ! jq -s --arg default "$CODEX_ROOT/$CODEX_DEFAULT/herdr-agent-state.sh" "$definitions"'
+    if length != 1 then error("esperado um único documento JSON") else .[0] end
+    | if (.hooks | has("SessionStart") | not) then .
+      elif (.hooks.SessionStart | type) != "array" then
+        error("hooks.SessionStart deve ser um array")
+      else
+        .hooks.SessionStart |= (reduce .[] as $group
+          ({kept: [], first_default: null};
+           if ($group | foreign_group) then .
+           elif ($group | default_group) then
+             if .first_default == $group then .
+             else .kept += [$group] | .first_default = (.first_default // $group) end
+           else .kept += [$group] end) | .kept)
+      end
+  ' "$real" >"$tmp"; then
+    echo "[ezomar/herdr-integrations] Codex: jq falhou ao deduplicar $real; original preservado." >&2
+    return 1
+  fi
+  removed="$(jq -s '((.[0].hooks.SessionStart // []) | length) -
+                      ((.[1].hooks.SessionStart // []) | length)' "$real" "$tmp")" || return 1
+  [ "$removed" -gt 0 ] || return 0
+  if ! jq -e --arg default "$CODEX_ROOT/$CODEX_DEFAULT/herdr-agent-state.sh" "$definitions"'
+    [.hooks.SessionStart[] | select(default_group)] | length == 1
+  ' "$tmp" >/dev/null; then
+    echo "[ezomar/herdr-integrations] Codex: validação falhou (esperado exatamente um grupo herdr padrão); original preservado." >&2
+    return 1
+  fi
+
+  # The temp file sits in the same directory so the rename is atomic. Renaming
+  # onto the real file keeps every profile link, ~/.codex included.
+  backup="${real}.bak-$(date +%Y%m%d-%H%M%S)"
+  if [ -e "$backup" ] || ! cp -p -- "$real" "$backup"; then
+    echo "[ezomar/herdr-integrations] Codex: não foi possível criar backup $backup; original preservado." >&2
+    return 1
+  fi
+  if ! chmod --reference="$real" "$tmp" || ! mv -f -- "$tmp" "$real"; then
+    rm -f -- "$backup"
+    echo "[ezomar/herdr-integrations] Codex: falha ao substituir $real; original preservado." >&2
+    return 1
+  fi
+  echo "[ezomar/herdr-integrations] Codex: removidos $removed grupos duplicados."
+)
+
 # hooks.json and config.toml are shared by the Codex profiles. Install one hook
 # at the stable default-profile path; both accounts execute that shared entry.
 if [ -d "$CODEX_ROOT/$CODEX_DEFAULT" ]; then
   install_integration "Codex ($CODEX_DEFAULT; hooks shared by every account)" \
     env CODEX_HOME="$CODEX_ROOT/$CODEX_DEFAULT" herdr integration install codex
+  dedupe_codex_hooks || FAILED+=("Codex (deduplicação dos hooks)")
 elif [ -d "$HOME/.codex" ]; then
   install_integration "Codex (default home)" \
     env CODEX_HOME="$HOME/.codex" herdr integration install codex
