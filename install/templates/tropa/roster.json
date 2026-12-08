@@ -302,6 +302,7 @@
       "tui": {
         "args": [
           "{WT}",
+          "--standalone",
           "--auto"
         ]
       },
@@ -309,6 +310,7 @@
         "bin": "opencode",
         "args": [
           "run",
+          "--standalone",
           "-m",
           "{MODEL}#{EFFORT}",
           "--auto",
@@ -350,6 +352,7 @@
       "tui": {
         "args": [
           "{WT}",
+          "--standalone",
           "--auto"
         ]
       },
@@ -357,6 +360,7 @@
         "bin": "opencode",
         "args": [
           "run",
+          "--standalone",
           "-m",
           "{MODEL}#{EFFORT}",
           "--auto",
