@@ -52,7 +52,7 @@ if [ -n "${TROPA_LANE:-}" ]; then
   esac
 fi
 
-VERSION="0.3.0"
+VERSION="0.3.1"
 HERDR="${TROPA_HERDR_BIN:-herdr}"
 STATE_ROOT="${TROPA_STATE_ROOT:-${XDG_STATE_HOME:-$HOME/.local/state}/tropa}"
 CONF_DIR="${TROPA_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/tropa}"
@@ -92,6 +92,7 @@ usage() {
   cat <<'EOF'
 tropa: helper do skill tropadobolsonaro (worktree + aba do herdr + dinossauro por tarefa)
 
+  tropa name [MMDD]                     (próximo nome livre: tb<MMDD><letra>)
   tropa up <run> --repo <caminho> [--label <nome>] [--headless] [--max <n>] [--base <ref>]
   tropa runs [--all]
   tropa deploy <run> <tarefa> --dino <chave> --spec <arquivo> [--title <ID>]
@@ -160,6 +161,13 @@ st_update() {
 need_run() {
   valid_run "$1"
   [ -f "$(state_file "$1")" ] || die "run '$1' não existe (tropa up $1 --repo ...)"
+}
+# need_open_run: comandos que abrem passo ou digitam num agente não rodam numa
+# run encerrada. Uma run encerrada cujo nome é reusado por outra sessão já abriu
+# worktree no repositório errado (tb1207a, 2026-12-07).
+need_open_run() {
+  need_run "$1"
+  [ "$(st "$1" '.closed')" != true ] || die "run '$1' está encerrada (repo $(st "$1" '.repo')); pegue um nome livre com 'tropa name' e rode tropa up"
 }
 need_task() {
   need_run "$1"
@@ -950,7 +958,14 @@ cmd_up() {
   local f
   f="$(state_file "$run")"
   if [ -f "$f" ]; then
-    if [ "$(st "$run" '.closed')" = true ]; then die "run '$run' já foi encerrada; use outro nome"; fi
+    if [ "$(st "$run" '.closed')" = true ]; then die "run '$run' já foi encerrada; pegue um nome livre com 'tropa name'"; fi
+    if [ -n "$repo" ]; then
+      local want have
+      want="$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || die "não é repositório git: $repo"
+      want="$(dirname -- "$want")"
+      have="$(st "$run" '.repo')"
+      [ "$want" = "$have" ] || die "a run '$run' é de outro repositório ($have); pegue um nome livre com 'tropa name'"
+    fi
     if [ -n "$max" ]; then st_update "$run" '.max = ($m | tonumber)' --arg m "$max"; fi
     if [ -n "$base" ]; then st_update "$run" '.base = $b' --arg b "$base"; fi
     if uses_herdr "$run" && hcall workspace get "$(st "$run" '.workspace.id')"; then
@@ -975,6 +990,11 @@ cmd_up() {
     git -C "$repo" rev-parse --verify -q "$base^{commit}" >/dev/null || die "up: base inexistente: $base"
   fi
 
+  # Pasta sem state.json e com conteúdo é resto de outra sessão (diário, specs):
+  # não adote. Foi assim que um diário alheio foi sobrescrito (tb1207a).
+  if [ -d "$(run_dir "$run")" ] && [ -n "$(ls -A -- "$(run_dir "$run")" 2>/dev/null)" ]; then
+    die "a pasta $(run_dir "$run") já existe sem state.json; pegue um nome livre com 'tropa name'"
+  fi
   mkdir -p -- "$(run_dir "$run")"
   [ -n "$label" ] || label="$(meme_pick workspace_names "$(name_index "$run")")"
   local herdr=false ws="" tab="" pane="" focused=""
@@ -996,6 +1016,10 @@ cmd_up() {
     '{version: 1, tropa: $version, run: $run, repo: $repo, main: $main, base: $base, max: $max, herdr: $herdr,
       workspace: {id: $ws, tab: $tab, pane: $pane, label: $label, focused_before: $focused},
       created_at: $at, closed: false, counters: {}, tasks: {}}' >"$f"
+  # O diário nasce aqui, para o Flávio só acrescentar (>>) e nunca recriar.
+  local diary
+  diary="$(run_dir "$run")/flavio.md"
+  [ -e "$diary" ] || printf '# %s (%s)\n\n- %s: tropa up\n' "$run" "$(basename -- "$repo")" "$(now)" >"$diary"
 
   if [ "$herdr" = true ] && [ "${TROPA_NO_BOARD:-0}" != 1 ]; then
     # O painel nasce com o ambiente do servidor do herdr, não com o deste
@@ -1006,6 +1030,17 @@ cmd_up() {
       "$STATE_ROOT" "$CONF_DIR" "$ROSTER" "$MEMES" "$hbin" "${TROPA_BOARD_SECONDS:-20}" "$SELF" "$run")" || true
   fi
   st "$run" '{run, repo, main, base: (if .base == "" then .main else .base end), max, herdr, workspace: .workspace.id, label: .workspace.label, state: input_filename}'
+}
+
+# name [MMDD]: o primeiro tb<MMDD><letra> sem pasta em STATE_ROOT, aberta ou
+# encerrada. Nome de run nunca se reusa: o diário e a worktree são da run antiga.
+cmd_name() {
+  local day="${1:-$(date +%m%d)}" l
+  [[ "$day" =~ ^[0-9]{4}$ ]] || die "uso: tropa name [MMDD]"
+  for l in {a..z}; do
+    if [ ! -e "$(run_dir "tb$day$l")" ]; then printf 'tb%s%s\n' "$day" "$l"; return 0; fi
+  done
+  die "sem nome livre para tb$day[a-z]"
 }
 
 # runs: as runs abertas (closed=false), para uma sessão nova retomar.
@@ -1043,7 +1078,7 @@ cmd_deploy() {
       *) die "deploy: opção desconhecida: $1" ;;
     esac
   done
-  need_run "$run"
+  need_open_run "$run"
   valid_task "$task"
   [ -n "$dino" ] || die "deploy: --dino é obrigatório"
   need_dino "$dino"
@@ -1125,7 +1160,7 @@ cmd_review() {
       *) die "review: opção desconhecida: $1" ;;
     esac
   done
-  need_task "$run" "$task"
+  need_task "$run" "$task"; need_open_run "$run"
   [ "$(tget "$run" "$task" '.step.status')" != running ] || die "$task tem passo em andamento; espere antes de revisar"
   local own kind wt dir model=""
   own="$(tget "$run" "$task" '.dino')"
@@ -1165,7 +1200,7 @@ cmd_fix() {
       *) die "fix: opção desconhecida: $1" ;;
     esac
   done
-  need_task "$run" "$task"
+  need_task "$run" "$task"; need_open_run "$run"
   [ -n "$file" ] && [ -s "$file" ] || die "fix: --file precisa apontar para os achados"
   [ "$(tget "$run" "$task" '.step.status')" != running ] || die "$task tem passo em andamento"
   local own dino other="" wt dir step fixes expect prompt model=""
@@ -1405,7 +1440,7 @@ cmd_wait() {
 cmd_unblock() {
   [ $# -ge 2 ] || die "uso: tropa unblock <run> <tarefa>"
   local run="$1" task="$2"
-  need_task "$run" "$task"
+  need_task "$run" "$task"; need_open_run "$run"
   [ "$(tget "$run" "$task" '.step.mode')" = agent ] || die "o passo atual de $task não é interativo; use tropa read e tropa wait"
   local agent live sent promptf resent=false
   agent="$(tget "$run" "$task" '.step.agent')"
@@ -1479,7 +1514,7 @@ cmd_prompt() {
   [ $# -ge 3 ] || die "uso: tropa prompt <run> <tarefa> [--exec|--resend] <texto>"
   local run="$1" task="$2" agent=""
   shift 2
-  need_task "$run" "$task"
+  need_task "$run" "$task"; need_open_run "$run"
   if [ "$1" = --resend ]; then
     cmd_unblock "$run" "$task"
     return
@@ -2190,6 +2225,7 @@ main() {
   local cmd="${1:-help}"
   if [ $# -gt 0 ]; then shift; fi
   case "$cmd" in
+    name) cmd_name "$@" ;;
     up) cmd_up "$@" ;;
     runs) cmd_runs "$@" ;;
     deploy) cmd_deploy "$@" ;;

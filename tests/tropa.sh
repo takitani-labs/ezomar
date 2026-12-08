@@ -186,7 +186,7 @@ done
 for sub in version --version help -h --help; do
   TROPA_LANE=run/task/exec1 "$TROPA" "$sub" >/dev/null || fail "$sub bloqueado"
 done
-[ "$("$TROPA" version)" = 'tropa 0.3.0' ] || fail "versão não atualizada"
+[ "$("$TROPA" version)" = 'tropa 0.3.1' ] || fail "versão não atualizada"
 
 # --- smoke headless no muse falso; o prompt ecoado sozinho não conta como OK
 "$TROPA" smoke muse | jq -e '.ok == true and .guard == true' >/dev/null || fail "smoke do muse falso"
@@ -221,6 +221,14 @@ S="$XDG_STATE_HOME/tropa/t1/state.json"
 [ "$(jq -r '.workspace.focused_before' "$S")" = wD ] || fail "não guardou o workspace em foco"
 [ "$(jq -r '.main' "$S")" = master ] || fail "branch principal errada"
 "$TROPA" up t1 --repo "$P" | jq -e '.resumed == true' >/dev/null || fail "up repetido não retomou"
+[ -f "$XDG_STATE_HOME/tropa/t1/flavio.md" ] || fail "up não criou o diário"
+git init -q -b master "$TMP/repos/outro"
+"$TROPA" up t1 --repo "$TMP/repos/outro" >/dev/null 2>&1 && fail "up retomou a run com outro repositório"
+mkdir -p "$XDG_STATE_HOME/tropa/orfa" && echo x >"$XDG_STATE_HOME/tropa/orfa/flavio.md"
+"$TROPA" up orfa --repo "$P" >/dev/null 2>&1 && fail "up adotou uma pasta órfã com diário"
+[ "$(cat "$XDG_STATE_HOME/tropa/orfa/flavio.md")" = x ] || fail "up mexeu no diário da pasta órfã"
+mkdir -p "$XDG_STATE_HOME/tropa/tb0101a"
+[ "$("$TROPA" name 0101)" = tb0101b ] || fail "name não pulou o nome ocupado"
 
 # --- deploy codex-exato (TUI pelo herdr)
 out="$("$TROPA" deploy t1 ds-077 --dino codex-exato --spec "$TMP/spec.md" --title DS-077)"
@@ -362,6 +370,9 @@ jq -e '.kept | map(.task) | index("cs-027") != null' >/dev/null <<<"$down" || fa
 grep -q '^workspace close wT$' "$HERDR_LOG" || fail "workspace da run não foi fechado"
 grep -q '^workspace focus' "$HERDR_LOG" && fail "down mexeu no foco com o Andre em outro workspace"
 [ "$(jq -r '.closed' "$S")" = true ] || fail "run não ficou encerrada"
+"$TROPA" deploy t1 nova --dino codex-exato --spec "$TMP/spec.md" >/dev/null 2>&1 && fail "deploy abriu lane numa run encerrada"
+[ -e "$TMP/repos/.tropa-worktrees/proj-nova" ] && fail "deploy numa run encerrada criou worktree"
+"$TROPA" up t1 --repo "$P" >/dev/null 2>&1 && fail "up reabriu uma run encerrada"
 
 # --- placar com os caminhos efetivos, e o foco que volta só quando a tropa tinha o foco
 TROPA_NO_BOARD=0 "$TROPA" up t3 --repo "$P" >/dev/null
