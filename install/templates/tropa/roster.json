@@ -302,8 +302,6 @@
       "tui": {
         "args": [
           "{WT}",
-          "-m",
-          "{MODEL}",
           "--auto"
         ]
       },
@@ -312,12 +310,8 @@
         "args": [
           "run",
           "-m",
-          "{MODEL}",
-          "--variant",
-          "{EFFORT}",
+          "{MODEL}#{EFFORT}",
           "--auto",
-          "--dir",
-          "{WT}",
           "--format",
           "json",
           "{PROMPT}"
@@ -356,8 +350,6 @@
       "tui": {
         "args": [
           "{WT}",
-          "-m",
-          "{MODEL}",
           "--auto"
         ]
       },
@@ -366,12 +358,8 @@
         "args": [
           "run",
           "-m",
-          "{MODEL}",
-          "--variant",
-          "{EFFORT}",
+          "{MODEL}#{EFFORT}",
           "--auto",
-          "--dir",
-          "{WT}",
           "--format",
           "json",
           "{PROMPT}"
