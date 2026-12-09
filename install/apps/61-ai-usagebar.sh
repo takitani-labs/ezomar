@@ -57,6 +57,7 @@ enable_supergrok() {
   fi
 
   for candidate in \
+    "$HOME/.local/share/mise/installs/grok/latest/grok" \
     "$HOME/.local/share/mise/installs/npm-xai-official-grok/latest/node_modules/.bin/grok" \
     "$(command -v grok 2>/dev/null || true)"
   do

@@ -18,7 +18,43 @@ Panel {
   readonly property color track: Style.selectedFillFor(foreground, Color.accent)
   readonly property string fontFamily: bar ? bar.fontFamily : Style.font.family
 
-  readonly property var providers: usage.enabledProviders
+  readonly property var providers: dedupeProviders(usage.enabledProviders)
+
+  // Some vendors are published twice: once by Omarchy's native collector and
+  // once by the ai-usagebar bridge (module 65). Kimi and Z.AI even share the
+  // same id, and the native copy has no credentials, so it shows up as an
+  // empty row next to the real one. Others use different ids for the same
+  // subscription: the key below is hidden while the value has numbers.
+  readonly property var supersededBy: ({
+    "grok": "supergrok",
+    "opencode-go": "opencode",
+    "agy": "antigravity"
+  })
+
+  function hasNumbers(p) {
+    return !!p && ((p.limits && p.limits.length > 0)
+      || (p.accounts && p.accounts.length > 0) || !!p.balance)
+  }
+
+  function dedupeProviders(list) {
+    var src = list || []
+    var best = {}
+    for (var i = 0; i < src.length; i++) {
+      var id = String(src[i].providerId || "")
+      if (!(id in best) || (!hasNumbers(best[id]) && hasNumbers(src[i]))) best[id] = src[i]
+    }
+    var out = []
+    for (var j = 0; j < src.length; j++) {
+      var p = src[j]
+      var pid = String(p.providerId || "")
+      if (best[pid] !== p) continue
+      var successor = supersededBy[pid]
+      if (successor && hasNumbers(best[successor])) continue
+      out.push(p)
+    }
+    return out
+  }
+
   // The selection follows the provider, not the slot it happens to sit in: a
   // provider whose first scan lands while the panel is open would otherwise
   // shift the list underneath you and swap out what you were reading.
