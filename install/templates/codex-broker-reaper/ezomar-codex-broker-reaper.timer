@@ -1,0 +1,12 @@
+[Unit]
+Description=Stop idle Codex plugin brokers every 30 minutes
+
+[Timer]
+# The plugin leaks one broker per worktree. Thirty minutes keeps the pile small
+# without killing a broker between two calls of the same review round: anything
+# younger than two hours is left alone anyway.
+OnBootSec=15min
+OnUnitActiveSec=30min
+
+[Install]
+WantedBy=timers.target

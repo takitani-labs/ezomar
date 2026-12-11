@@ -1,0 +1,346 @@
+#!/usr/bin/env python3
+"""Stop idle Codex plugin brokers that nobody will ever shut down.
+
+The Codex plugin for Claude Code (openai-codex, app-server-broker.mjs) starts
+one detached broker per working directory. Each broker runs a `codex
+app-server`, and that app-server starts every MCP server in the Codex config,
+chrome-devtools-mcp included. The plugin stops the broker only from its
+SessionEnd hook, and only for the directory the Claude session was opened in.
+
+So a broker leaks whenever:
+  - the companion ran inside a git worktree (triad, tropa, parity sweeps), which
+    is a different directory from the session's, or
+  - the Claude session died without SessionEnd (pane killed, crash, reboot of
+    the terminal).
+
+On 2026-12-08 there were 176 of these, the oldest five days old, holding 550
+chrome-devtools-mcp servers with --autoConnect and 6.5 GB of RAM. Chrome was
+crashing that morning with no dump, and the MCP pile was the main suspect.
+
+Killing a broker is safe: on the next call the companion finds the endpoint
+dead, cleans up its state and starts a fresh one in a couple of seconds.
+
+A broker is stopped when ALL of these hold:
+  - no client is connected to its unix socket (a running task keeps one open)
+  - no `codex-companion.mjs task-worker` is running for the same directory
+  - its process tree used almost no CPU during the sample window
+  - its directory no longer exists, OR it is older than --min-age
+
+  ezomar-codex-broker-reaper --dry-run    show what would be stopped
+  journalctl --user -u ezomar-codex-broker-reaper
+"""
+
+import argparse
+import glob
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+
+CLK_TCK = os.sysconf("SC_CLK_TCK")
+CPU_IDLE_SECONDS = 0.3
+
+
+def log(msg):
+    print(f"[codex-broker-reaper] {msg}", flush=True)
+
+
+def boot_time():
+    with open("/proc/stat") as f:
+        for line in f:
+            if line.startswith("btime "):
+                return int(line.split()[1])
+    return 0
+
+
+def read_proc(pid):
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            argv = [a.decode(errors="replace") for a in f.read().split(b"\0") if a]
+        with open(f"/proc/{pid}/stat") as f:
+            stat = f.read()
+    except OSError:
+        return None
+    # comm can contain spaces and parens; fields after the last ')' are fixed.
+    rest = stat[stat.rfind(")") + 2:].split()
+    return {
+        "argv": argv,
+        "ppid": int(rest[1]),
+        "cpu": (int(rest[11]) + int(rest[12])) / CLK_TCK,
+        "start": int(rest[19]) / CLK_TCK,
+    }
+
+
+def process_table():
+    table = {}
+    uid = os.getuid()
+    for name in os.listdir("/proc"):
+        if not name.isdigit():
+            continue
+        try:
+            if os.stat(f"/proc/{name}").st_uid != uid:
+                continue
+        except OSError:
+            continue
+        info = read_proc(int(name))
+        if info:
+            table[int(name)] = info
+    return table
+
+
+def descendants(table, root):
+    """(pid, starttime) for root and everything under it."""
+    children = {}
+    for pid, info in table.items():
+        children.setdefault(info["ppid"], []).append(pid)
+    out, stack = [], [root]
+    while stack:
+        pid = stack.pop()
+        out.append((pid, table[pid]["start"]))
+        stack.extend(children.get(pid, []))
+    return out
+
+
+def same_process(pid, start):
+    """True while pid still names the process we snapshotted (not a reused pid)."""
+    info = read_proc(pid)
+    return info is not None and info["start"] == start
+
+
+def tree_cpu(tree):
+    total = 0.0
+    for pid, start in tree:
+        info = read_proc(pid)
+        if info and info["start"] == start:
+            total += info["cpu"]
+    return total
+
+
+def arg_value(argv, flag):
+    if flag in argv:
+        i = argv.index(flag)
+        if i + 1 < len(argv):
+            return argv[i + 1]
+    return None
+
+
+def connected_sockets():
+    """Socket paths with at least one established client."""
+    try:
+        out = subprocess.run(["ss", "-xaH"], capture_output=True, text=True, check=True).stdout
+    except (OSError, subprocess.CalledProcessError) as exc:
+        log(f"ss failed ({exc}); refusing to stop anything")
+        sys.exit(1)
+    busy = set()
+    for line in out.splitlines():
+        fields = line.split()
+        if len(fields) >= 5 and fields[1] == "ESTAB" and fields[4].startswith("/"):
+            busy.add(fields[4])
+    return busy
+
+
+def find_brokers(table):
+    brokers = []
+    for pid, info in table.items():
+        argv = info["argv"]
+        if not any(a.endswith("app-server-broker.mjs") for a in argv) or "serve" not in argv:
+            continue
+        endpoint = arg_value(argv, "--endpoint") or ""
+        brokers.append({
+            "pid": pid,
+            "cwd": arg_value(argv, "--cwd") or "",
+            "sock": endpoint[5:] if endpoint.startswith("unix:") else None,
+            "start": info["start"],
+        })
+    return brokers
+
+
+def running_task_dirs(table):
+    dirs = set()
+    for info in table.values():
+        argv = info["argv"]
+        if any(a.endswith("codex-companion.mjs") for a in argv) and "task-worker" in argv:
+            cwd = arg_value(argv, "--cwd")
+            if cwd:
+                dirs.add(os.path.realpath(cwd))
+    return dirs
+
+
+def overlaps(a, b):
+    """One path is the other or lies inside it. The worker gets the raw cwd,
+    the broker gets the repo root, so an exact match misses subdirectories."""
+    return a == b or a.startswith(b.rstrip("/") + "/") or b.startswith(a.rstrip("/") + "/")
+
+
+def signal_tree(tree, sig):
+    for pid, start in tree:
+        if same_process(pid, start):
+            try:
+                os.kill(pid, sig)
+            except OSError:
+                pass
+
+
+def stop_brokers(brokers, grace):
+    """Stop several brokers at once.
+
+    The socket goes first: a client that arrives after this gets ENOENT and the
+    companion starts a fresh broker. Leaving it would let the dying broker
+    accept the call and fail it with "client is closed", which the companion
+    does not retry. The broker's SIGTERM only reaches its codex child; the MCP
+    servers sit in their own process groups, hence the SIGKILL sweep."""
+    for b in brokers:
+        if b["sock"]:
+            try:
+                os.unlink(b["sock"])
+            except OSError:
+                pass
+        signal_tree(b["tree"][:1], signal.SIGTERM)
+    deadline = time.monotonic() + grace
+    while time.monotonic() < deadline:
+        if not any(same_process(p, s) for b in brokers for p, s in b["tree"]):
+            break
+        time.sleep(0.2)
+    for b in brokers:
+        signal_tree(b["tree"], signal.SIGKILL)
+        remove_session_dir(b["sock"])
+
+
+SESSION_DIR = re.compile(r"/tmp/cxc-[A-Za-z0-9]+")
+
+
+def remove_session_dir(sock):
+    # Only the plugin's own per-broker dir: /tmp/cxc-XXXXXX/broker.sock
+    if not sock:
+        return
+    d = os.path.dirname(sock)
+    if not SESSION_DIR.fullmatch(d):
+        return
+    for name in ("broker.sock", "broker.pid", "broker.log"):
+        try:
+            os.unlink(os.path.join(d, name))
+        except OSError:
+            pass
+    try:
+        os.rmdir(d)
+    except OSError:
+        pass
+
+
+def stale_state_files(reaped_socks):
+    """Plugin broker.json files that point at a broker that no longer exists.
+
+    The plugin recovers from these on task/review, but `setup` and `cancel`
+    reuse the recorded endpoint without recovery and report a false failure,
+    and SessionEnd sends SIGTERM to the recorded pid, which may be reused."""
+    roots = glob.glob(os.path.expanduser("~/.claude-profiles/*/plugins/data/codex-openai-codex/state"))
+    roots += glob.glob(os.path.expanduser("~/.claude/plugins/data/codex-openai-codex/state"))
+    roots.append("/tmp/codex-companion")
+    out = []
+    for root in roots:
+        for f in glob.glob(os.path.join(root, "*", "broker.json")):
+            try:
+                with open(f) as fh:
+                    endpoint = json.load(fh).get("endpoint") or ""
+            except (OSError, ValueError, AttributeError):
+                continue
+            if not endpoint.startswith("unix:"):
+                continue
+            sock = endpoint[5:]
+            if not SESSION_DIR.fullmatch(os.path.dirname(sock)):
+                continue
+            if sock in reaped_socks or not os.path.exists(sock):
+                out.append(f)
+    return out
+
+
+def human(seconds):
+    h = int(seconds // 3600)
+    return f"{h // 24}d{h % 24:02d}h" if h >= 24 else f"{h}h{int(seconds % 3600 // 60):02d}m"
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--dry-run", action="store_true", help="only report")
+    ap.add_argument("--min-age", type=float, default=float(os.environ.get("EZOMAR_BROKER_MIN_AGE_H", "2")),
+                    help="hours a broker must be idle-old before it is stopped (default 2)")
+    ap.add_argument("--sample", type=float, default=10.0, help="CPU sample window in seconds")
+    args = ap.parse_args()
+
+    if not shutil.which("ss"):
+        log("ss not found; refusing to stop anything")
+        return 1
+
+    now = time.time()
+    btime = boot_time()
+    table = process_table()
+    brokers = find_brokers(table)
+    busy = connected_sockets()
+    tasks = running_task_dirs(table)
+    candidates, kept = [], {}
+
+    for b in brokers:
+        b["age"] = now - (btime + b["start"])
+        b["gone"] = bool(b["cwd"]) and not os.path.isdir(b["cwd"])
+        if b["sock"] and b["sock"] in busy:
+            reason = "client connected"
+        elif b["cwd"] and any(overlaps(os.path.realpath(b["cwd"]), t) for t in tasks):
+            reason = "task running"
+        elif not b["gone"] and b["age"] < args.min_age * 3600:
+            reason = "young"
+        else:
+            b["tree"] = descendants(table, b["pid"])
+            candidates.append(b)
+            continue
+        kept[reason] = kept.get(reason, 0) + 1
+
+    if candidates:
+        before = {b["pid"]: tree_cpu(b["tree"]) for b in candidates}
+        time.sleep(args.sample)
+        busy = connected_sockets()
+        still = []
+        for b in candidates:
+            if b["sock"] in busy:
+                kept["client connected"] = kept.get("client connected", 0) + 1
+            elif tree_cpu(b["tree"]) - before[b["pid"]] > CPU_IDLE_SECONDS:
+                kept["busy cpu"] = kept.get("busy cpu", 0) + 1
+            else:
+                still.append(b)
+        candidates = still
+
+    if candidates and not args.dry_run:
+        # Last look right before acting: a client may have connected while the
+        # CPU was being sampled.
+        busy = connected_sockets()
+        late = [b for b in candidates if b["sock"] in busy]
+        if late:
+            kept["client connected"] = kept.get("client connected", 0) + len(late)
+            candidates = [b for b in candidates if b["sock"] not in busy]
+
+    for b in candidates:
+        why = "dir gone" if b["gone"] else f"idle {human(b['age'])}"
+        log(f"{'would stop' if args.dry_run else 'stop'} broker {b['pid']} "
+            f"({len(b['tree'])} procs, {why}) {b['cwd']}")
+    if candidates and not args.dry_run:
+        stop_brokers(candidates, grace=5)
+
+    stale = stale_state_files({b["sock"] for b in candidates} if not args.dry_run else set())
+    if not args.dry_run:
+        for f in stale:
+            try:
+                os.unlink(f)
+            except OSError:
+                pass
+
+    verb = "would stop" if args.dry_run else "stopped"
+    log(f"done: {len(brokers)} brokers, {verb} {len(candidates)}, kept {kept or 'none'}; "
+        f"{'would remove' if args.dry_run else 'removed'} {len(stale)} stale broker.json")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
