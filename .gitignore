@@ -3,3 +3,4 @@
 vm/storage/
 *.iso
 vm/cidata.img
+__pycache__/
