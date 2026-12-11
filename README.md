@@ -108,6 +108,7 @@ Rodam em ordem de nome, e a numeração importa.
 | `81-sudoless-docker.sh` | põe o usuário no grupo `docker` (root sem senha, ao contrário do padrão do Omarchy); `EZOMAR_SUDOLESS_DOCKER=false` desliga |
 | `82-watchdog.sh` | opt-in: arma o watchdog de hardware em 60s |
 | `84-tmp-inodes.sh` | sobe o teto de inodes do `/tmp`, que trava a máquina antes de o disco encher |
+| `86-chrome-wayland-ime.sh` | força `text-input-v1` no Chrome/Chromium enquanto o Hyprland estiver `< 0.58.0` (evita crash silencioso do `text-input-v3`, Hyprland #16645, mantendo `ç` via `.XCompose`); remove o bloco quando a versão sair da faixa |
 | `90-verify.sh` | confere o estado final e lista o que falta |
 
 **A ordem entre 20, 30 e 35 é obrigatória.** Sem a chave age, o chezmoi aplica os
