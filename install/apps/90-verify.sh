@@ -118,6 +118,9 @@ done
 [ -x "$HOME/.local/bin/herdr-switch-agent-profile" ] \
   && ok "seletor de profile Codex/Claude do herdr" \
   || bad "herdr-switch-agent-profile ausente"
+[ -x "$HOME/.local/bin/ezomar-sync-skills" ] && ok "ezomar-sync-skills (espelho de skills)" || bad "ezomar-sync-skills ausente (módulo 65)"
+[ -f "${XDG_CONFIG_HOME:-$HOME/.config}/ezomar/agents-skills.list" ] \
+  && ok "lista de skills compartilhados" || bad "agents-skills.list ausente (módulo 65)"
 [ -x "$HOME/.local/bin/tropa" ] && ok "tropa (skill tropadobolsonaro)" || bad "tropa ausente (módulo 71)"
 [ -f "${XDG_CONFIG_HOME:-$HOME/.config}/tropa/roster.json" ] \
   && ok "elenco da tropa" || bad "roster da tropa ausente (módulo 71)"

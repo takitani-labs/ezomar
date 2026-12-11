@@ -1,0 +1,176 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Espelha skills selecionados de ~/.claude/skills para os outros agentes
+# instalados na máquina (Codex em todos os perfis, Gemini/Antigravity, Kimi Code
+# em todas as contas, pi e ~/.agents/skills).
+#
+# Os perfis do Claude Code (~/.claude-profiles/*) já têm skills como symlink
+# para ~/.claude/skills e não precisam de cópia.
+#
+# Segurança e idempotência:
+# - Só sobrescreve destinos que contenham nosso marcador (.synced-from-ezomar)
+#   ou o marcador legado do ezdora (.synced-from-ezdora, migrado no lugar).
+# - Nunca toca em symlinks (omarchy, superwhisper, links manuais) nem em pastas
+#   criadas por outros instaladores/módulos (impeccable, 71-tropa.sh).
+# - Só reescreve quando o conteúdo muda (diff -rq); arquivos obsoletos dentro do
+#   skill atualizado são removidos.
+#
+# Uso: ezomar-sync-skills [--dry-run|-n] [--list <arquivo>] [--skill <nome>]...
+
+SKILLS_DIR="$HOME/.claude/skills"
+CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/ezomar"
+LIST_FILE="$CONF_DIR/agents-skills.list"
+LEGACY_MANIFEST="$SKILLS_DIR/.ezdora-manifest"
+MARKER=".synced-from-ezomar"
+LEGACY_MARKER=".synced-from-ezdora"
+
+DRY_RUN=0
+ONLY=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --dry-run|-n)
+      DRY_RUN=1
+      shift
+      ;;
+    --list)
+      [ $# -ge 2 ] || { echo "erro: --list exige um caminho" >&2; exit 1; }
+      LIST_FILE="$2"
+      shift 2
+      ;;
+    --skill)
+      [ $# -ge 2 ] || { echo "erro: --skill exige um nome" >&2; exit 1; }
+      ONLY+=("$2")
+      shift 2
+      ;;
+    -h|--help)
+      sed -n '4,18p' "$0" | sed 's/^# \{0,1\}//'
+      exit 0
+      ;;
+    *)
+      echo "erro: argumento não reconhecido: $1" >&2
+      exit 1
+      ;;
+  esac
+done
+
+say() { echo "[ezomar][agents-skills] $*"; }
+
+if [ ! -d "$SKILLS_DIR" ]; then
+  say "Fonte ausente ($SKILLS_DIR); nada para espelhar."
+  exit 0
+fi
+
+# --- lista de skills ---
+SKILLS=()
+if [ ${#ONLY[@]} -gt 0 ]; then
+  SKILLS=("${ONLY[@]}")
+else
+  manifest=""
+  if [ -f "$LIST_FILE" ]; then
+    manifest="$LIST_FILE"
+  elif [ -f "$LEGACY_MANIFEST" ]; then
+    manifest="$LEGACY_MANIFEST"
+  fi
+  if [ -z "$manifest" ]; then
+    say "Nenhuma lista encontrada ($LIST_FILE); nada para espelhar."
+    exit 0
+  fi
+  while IFS= read -r line || [ -n "$line" ]; do
+    line="${line%%#*}"
+    line="$(printf '%s' "$line" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+    [ -n "$line" ] && SKILLS+=("$line")
+  done <"$manifest"
+fi
+
+if [ ${#SKILLS[@]} -eq 0 ]; then
+  say "Lista vazia; nada para espelhar."
+  exit 0
+fi
+
+# --- destinos (só agentes já presentes no home) ---
+# Codex: shared guarda config comum; auth.json identifica cada perfil real.
+TARGET_ROOTS=()
+for root in "$HOME"/.codex-profiles/*; do
+  [ -f "$root/auth.json" ] && TARGET_ROOTS+=("$root")
+done
+if [ -d "$HOME/.codex" ]; then
+  TARGET_ROOTS+=("$(realpath -- "$HOME/.codex")")
+fi
+TARGET_ROOTS+=(
+  "$HOME/.gemini"
+  "$HOME/.agents"
+  "$HOME/.kimi-code"
+  "$HOME/.pi/agent"
+)
+for root in "$HOME"/.kimi-code-profiles/*; do
+  [ -d "$root" ] && TARGET_ROOTS+=("$root")
+done
+
+# Deduplica diretórios de destino reais (ex.: ~/.codex -> ~/.codex-profiles/personal).
+declare -A SEEN_DIRS=()
+TARGET_DIRS=()
+for root in "${TARGET_ROOTS[@]}"; do
+  [ -d "$root" ] || continue
+  real_dir="$(realpath -m -- "$root/skills")"
+  [ -n "${SEEN_DIRS[$real_dir]:-}" ] && continue
+  SEEN_DIRS["$real_dir"]=1
+  TARGET_DIRS+=("$root/skills")
+done
+
+if [ ${#TARGET_DIRS[@]} -eq 0 ]; then
+  say "Nenhum agente destino encontrado."
+  exit 0
+fi
+
+copied=0
+unchanged=0
+skipped=0
+
+for dest_dir in "${TARGET_DIRS[@]}"; do
+  [ "$DRY_RUN" -eq 1 ] || mkdir -p -- "$dest_dir"
+
+  for name in "${SKILLS[@]}"; do
+    src="$SKILLS_DIR/$name"
+    dst="$dest_dir/$name"
+
+    if [ ! -f "$src/SKILL.md" ]; then
+      say "Aviso: $name sem SKILL.md em $SKILLS_DIR; pulando."
+      skipped=$((skipped + 1))
+      continue
+    fi
+
+    if [ -L "$dst" ]; then
+      say "Aviso: $dst é symlink; preservado."
+      skipped=$((skipped + 1))
+      continue
+    fi
+
+    if [ -e "$dst" ] && [ ! -f "$dst/$MARKER" ] && [ ! -f "$dst/$LEGACY_MARKER" ]; then
+      say "Aviso: $dst existe sem marcador do ezomar; preservado."
+      skipped=$((skipped + 1))
+      continue
+    fi
+
+    if [ -d "$dst" ] \
+      && [ -f "$dst/$MARKER" ] \
+      && [ ! -f "$dst/$LEGACY_MARKER" ] \
+      && diff -rq --exclude="$MARKER" --exclude="$LEGACY_MARKER" "$src" "$dst" >/dev/null 2>&1; then
+      unchanged=$((unchanged + 1))
+      continue
+    fi
+
+    if [ "$DRY_RUN" -eq 1 ]; then
+      say "[dry-run] $name -> $dst"
+    else
+      rm -rf -- "$dst"
+      cp -a -- "$src/." "$dst"
+      rm -f -- "$dst/$LEGACY_MARKER"
+      touch "$dst/$MARKER"
+      say "Copiado: $dst"
+    fi
+    copied=$((copied + 1))
+  done
+done
+
+say "Resumo: $copied atualizado(s), $unchanged inalterado(s), $skipped preservado(s)/pulado(s) em ${#TARGET_DIRS[@]} destino(s)."

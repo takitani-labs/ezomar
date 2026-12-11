@@ -92,6 +92,7 @@ Rodam em ordem de nome, e a numeração importa.
 | `62-cliproxyapi-exato.sh` | cria a segunda instância do CLIProxyAPI para a conta Codex de trabalho |
 | `64-codex-profiles.sh` | separa as contas do Codex CLI por `CODEX_HOME` e compartilha a configuração |
 | `64-kimi-profiles.sh` | cria uma pasta por conta extra do Kimi Code CLI (`KIMI_CODE_HOME`); a padrão fica em `~/.kimi-code` |
+| `65-agents-skills.sh` | instala `ezomar-sync-skills` e espelha os skills compartilhados de `~/.claude/skills` (brand, recon, triad, escadinha, etc.) para todos os perfis do Codex, Gemini/Antigravity, Kimi Code, pi e `~/.agents/skills`, sem sobrescrever symlinks nem pastas locais |
 | `65-agent-usage-accounts.sh` | abre uma aba por conta Claude/Codex no painel nativo de agentes do Omarchy |
 | `66-claude-profile-restore.sh` | instala o mapa de sessão para o herdr restaurar cada pane no perfil Claude correto |
 | `67-herdr-integrations.sh` | instala os hooks oficiais de session id em todos os profiles Claude, no Codex e em cada conta Kimi |
