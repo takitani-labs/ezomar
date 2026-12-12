@@ -63,6 +63,9 @@ INCLUDE=(
   .grok
   .config/opencode
   .local/share/opencode       # auth.json e opencode.db (as conversas)
+  .config/muse                # auth.json do Muse (o herdr retoma com `muse resume <id>`)
+  .local/share/muse           # sessions/ e session-index.db: sem eles o resume não acha nada
+  .config/antigravity         # escopo da credencial do agy; as conversas ficam em .gemini
 
   # --- the fleet must exist before its service is allowed to start ----------
   .config/herdr               # session.json is the only durable fleet index
@@ -138,6 +141,7 @@ fi
 
 # Lixo: o que o próprio CLI recria, ou o que o ezomar reinstala.
 EXCLUDE_PATTERNS=(
+  '.local/share/muse/local-tracing'   # logs de diagnóstico do Muse
   # Os plugins do Claude Code voltam pelo módulo 40 e carregam binário.
   '.claude/plugins'
   '.claude-profiles/*/plugins'
