@@ -42,6 +42,10 @@ set -euo pipefail
 #   EZOMAR_HERDR_MEMORY_MAX    e.g. 72G
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+# Os botões acima também valem em ~/.config/ezomar/config.sh, como o 90-verify
+# supõe; sem ler o config aqui, o 80 pularia e o 90 cobraria o que não foi feito.
+# shellcheck source=../lib/config.sh
+. "$SCRIPT_DIR/../lib/config.sh"
 TPL="$SCRIPT_DIR/../templates/oom-guard"
 USER_UNITS="$HOME/.config/systemd/user"
 
@@ -73,7 +77,7 @@ if [ "${EZOMAR_OOM_CGROUPS:-}" != "true" ]; then
   say "Limites de cgroup são opt-in; a saída manual acima já está no lugar."
   say "Se a máquina voltar a congelar sob carga de frota, meça e ative:"
   say "  systemctl --user show herdr.service -p MemoryCurrent --value"
-  say "  EZOMAR_OOM_CGROUPS=true EZOMAR_HERDR_MEMORY_MAX=<medido> bash install/apps/80-oom-guard.sh"
+  say "  EZOMAR_OOM_SYSCTL=true EZOMAR_OOM_CGROUPS=true EZOMAR_HERDR_MEMORY_MAX=<medido> bash install/apps/80-oom-guard.sh"
   exit 0
 fi
 
@@ -83,6 +87,8 @@ say "session.slice MemoryMin=4G"
 
 # --- 3. fleet containment ------------------------------------------------------
 RAM_GB="$(awk '/MemTotal/{print int($2/1048576)}' /proc/meminfo)"
+# A divisão antes da multiplicação é o arredondamento, não perda de precisão.
+# shellcheck disable=SC2017
 HIGH_DEFAULT=$(( (RAM_GB + 8) / 16 * 8 ))   # round RAM/2 to a multiple of 8
 MAX_DEFAULT=$(( HIGH_DEFAULT + 8 ))
 HIGH="${EZOMAR_HERDR_MEMORY_HIGH:-${HIGH_DEFAULT}G}"

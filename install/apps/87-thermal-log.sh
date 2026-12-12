@@ -48,6 +48,11 @@ install -D -m 0644 "$TPL/ezomar-thermal-log.service" "$UNIT_DIR/ezomar-thermal-l
 install -D -m 0644 "$TPL/ezomar-thermal-log.timer" "$UNIT_DIR/ezomar-thermal-log.timer"
 
 systemctl --user daemon-reload
-systemctl --user enable --now ezomar-thermal-log.timer >/dev/null 2>&1 || true
+# Timer que não liga é falha: escondida atrás de `|| true`, o resumo do apps.sh
+# dizia que deu certo e nada ficava agendado.
+if ! systemctl --user enable --now ezomar-thermal-log.timer >/dev/null 2>&1; then
+  say "Não consegui ligar o ezomar-thermal-log.timer; veja: systemctl --user status ezomar-thermal-log.timer" >&2
+  exit 1
+fi
 
 say "Amostrando a cada minuto. Resumo: ezomar-thermal-log report"

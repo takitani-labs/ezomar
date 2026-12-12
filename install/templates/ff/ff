@@ -18,7 +18,7 @@
 # 10ms, que e a velocidade que faz a busca parecer instantanea.
 #
 # Teclas dentro do finder:
-#   Enter     abre a pasta com o arquivo selecionado (Flea, Nautilus...)
+#   Enter     abre a pasta com o arquivo selecionado (Nautilus ou o gerenciador padrao)
 #   Ctrl-O    abre o arquivo em si (xdg-open)
 #   Ctrl-Y    copia o caminho pro clipboard
 #   Ctrl-T    liga/desliga o filtro de lixo de build
@@ -180,7 +180,7 @@ sel="$(
 # deixa 1, D-Bus deixa 1.
 #
 # O jeito certo e pedir por D-Bus. O org.freedesktop.FileManager1 e ativavel (no
-# Omarchy, pelo Nautilus ou, depois de `flea --default`, pelo Flea), entao quem
+# Omarchy, pelo Nautilus, ou por outro gerenciador registrado), entao quem
 # sobe o gerenciador e o systemd e o processo nao tem vinculo nenhum com a vida
 # deste script. E a interface padrao do freedesktop para "revelar no
 # gerenciador", entao vale para qualquer um.

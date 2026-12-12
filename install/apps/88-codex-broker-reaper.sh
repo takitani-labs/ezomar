@@ -28,5 +28,10 @@ install -D -m 0755 "$TPL/ezomar-codex-broker-reaper" "$BIN_DIR/ezomar-codex-brok
 install -D -m 0644 "$TPL/ezomar-codex-broker-reaper.service" "$UNIT_DIR/ezomar-codex-broker-reaper.service"
 install -D -m 0644 "$TPL/ezomar-codex-broker-reaper.timer" "$UNIT_DIR/ezomar-codex-broker-reaper.timer"
 systemctl --user daemon-reload
-systemctl --user enable --now ezomar-codex-broker-reaper.timer >/dev/null 2>&1 || true
+# A timer that fails to enable used to be swallowed here, and the summary
+# reported success with nothing scheduled. Fail the module instead.
+if ! systemctl --user enable --now ezomar-codex-broker-reaper.timer >/dev/null 2>&1; then
+  say "Could not enable ezomar-codex-broker-reaper.timer; see: systemctl --user status ezomar-codex-broker-reaper.timer" >&2
+  exit 1
+fi
 say "Timer: $(systemctl --user is-active ezomar-codex-broker-reaper.timer 2>/dev/null || echo inativo). Prévia: ezomar-codex-broker-reaper --dry-run"

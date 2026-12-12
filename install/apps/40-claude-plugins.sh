@@ -89,6 +89,10 @@ profiles() {
 }
 
 total_missing=0
+# Perfil:plugin que não instalou. O laço segue pelos outros e o módulo sai com
+# erro no fim, para o apps.sh contar a falha no resumo em vez de passar em
+# silêncio com um plugin faltando num perfil.
+failed=()
 
 while read -r profile; do
   [ -n "$profile" ] || continue
@@ -114,7 +118,8 @@ while read -r profile; do
         status="INSTALADO agora"
         total_missing=$(( total_missing + 1 ))
       else
-        say "  $p: FALHA ao instalar"
+        say "  $p: FALHA ao instalar" >&2
+        failed+=("$name:$p")
         continue
       fi
     fi
@@ -133,6 +138,11 @@ unset CLAUDE_CONFIG_DIR
 
 if [ "$total_missing" -gt 0 ]; then
   say "$total_missing instalações que faltavam foram feitas."
-else
+elif [ "${#failed[@]}" -eq 0 ]; then
   say "Todos os perfis já estavam completos."
+fi
+
+if [ "${#failed[@]}" -gt 0 ]; then
+  say "Falharam ${#failed[@]} instalação(ões): ${failed[*]}" >&2
+  exit 1
 fi

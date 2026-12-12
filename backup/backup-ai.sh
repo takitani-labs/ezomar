@@ -120,7 +120,39 @@ INCLUDE=(
   .local/share/hachi
 
   # --- estado que ninguém mais reporia --------------------------------------
-  .config/meeting-rig         # contexto pessoal do mrig
+  .local/share/atuin          # histórico do shell (history.db) e a chave do sync
+  .zsh_history                # histórico do zsh anterior ao atuin
+  .local/share/zoxide         # o ranking de diretórios; recomeçar do zero é lento
+  .local/share/remmina        # conexões RDP/VNC salvas
+  .config/remmina             # preferências do Remmina
+  .config/superwhisper        # credencial da nuvem, preferências e atalhos do ditado
+  .local/share/superwhisper/database  # estatísticas de gravação do ditado (56K)
+  .config/omarchy/plugins     # plugins da barra. O 62 refaz sysmetrics (git) e
+                              # opik.agents (cópia do omarchy.agents), mas a
+                              # cópia tem edições locais e o plugin de fábrica
+                              # muda entre versões: daqui volta a cópia exata.
+                              # superwhisper-panel e io.voxtype.settings são
+                              # symlinks para /opt/superwhisper e /usr/share/voxtype,
+                              # que só funcionam com o pacote instalado
+                              # (superwhisper-bin não vem do ezomar; voxtype-bin
+                              # vem do 00). O com.gundulabs.gaze.lock o
+                              # `gaze-omarchy enable` do 51 recria, mas sem o
+                              # patch local para o Omarchy 4.5 (pendencias.md):
+                              # a cópia daqui é a que funciona.
+  .config/gyb                 # OAuth do GYB por conta e o client_secrets.json
+  .local/share/terraform-state  # tfstate local, que não está em backend remoto
+                                # nenhum; o .terraform (providers) fica de fora
+  # Os segredos abaixo (partner-api, portal, dedup, imovel-finder, gogcli) também
+  # estão no 1Password, vault Employee, como documentos com a tag
+  # disk-only-secret (copiados em 12/12/2026). O tarball é a restauração rápida;
+  # o cofre é a cópia que sobrevive a perder os dois discos.
+  .config/exato               # credencial da partner-api da Exato
+  .config/exato-web           # chave JWT do portal em dev
+  .config/dedup-fallback      # chave dos fallbacks do dedup
+  .config/dedup-gpu-batch.env # env do batch de GPU do dedup
+  .config/tpff                # perfis do tpff
+  .config/gogcli              # client OAuth e config do gog (Gmail, Calendar, Drive)
+  .config/imovel-finder       # OAuth do Google e envs do túnel e do atta
   "$MANIFEST_REL"             # manifesto dos repos, gerado abaixo
 )
 
@@ -132,7 +164,10 @@ INCLUDE=(
 #     decripta os dotfiles num tarball em claro anularia a encriptação deles.
 #   ~/.op_session, ~/.bw_session*   tokens de sessão, renovados pelo
 #     pw-keepalive; na máquina nova nascem mortos.
-#   ~/.local/state/meeting-rig   transcrições, que são saída e não configuração.
+#   ~/.local/share/gyb-src   código do GYB baixado do upstream mais um .venv de
+#     139 MB; o módulo 73-gyb-mail-backup refaz tudo. O estado do GYB está em ~/.config/gyb.
+#   ~/.config/git/hooks, ~/.config/git/allowed_signers, ~/.local/bin/mic   no
+#     chezmoi.
 
 if [ -n "${EZOMAR_BACKUP_ONLY:-}" ]; then
   read -r -a INCLUDE <<<"$EZOMAR_BACKUP_ONLY"
@@ -142,6 +177,8 @@ fi
 # Lixo: o que o próprio CLI recria, ou o que o ezomar reinstala.
 EXCLUDE_PATTERNS=(
   '.local/share/muse/local-tracing'   # logs de diagnóstico do Muse
+  # Units do worktree-janitor, módulo removido: sem o binário viram units órfãs.
+  '.config/systemd/user/ezomar-worktree-janitor*'
   # Os plugins do Claude Code voltam pelo módulo 40 e carregam binário.
   '.claude/plugins'
   '.claude-profiles/*/plugins'
@@ -198,6 +235,8 @@ EXCLUDE_PATTERNS=(
   '.config/herdr/session.json.pre-crash-*'
   '*/node_modules'
   '*.sock'
+  # 675 MB de providers que o `terraform init` baixa de novo; o tfstate fica.
+  '.local/share/terraform-state/*/.terraform'
 )
 
 # The 10 GB SQLite database is live while the fleet runs, so copying it by
@@ -299,7 +338,8 @@ for m in "${!MANAGED_SET[@]}"; do
 done
 
 TAR_ARGS=()
-# Os plugins do herdr são 323 MB de clone regenerável (o módulo 70 os refaz),
+# Os plugins do herdr são 323 MB de clone regenerável (o 70 religa o collie; os
+# do GitHub não voltam de propósito, ninguém os usa mais),
 # menos o config/, que são 12 KB que ninguém repõe: é lá que o collie guarda o
 # .env com o host do tailnet que ele serve. Excluir a pasta inteira levava isso
 # junto, e só se descobriu quando o serviço não subiu na máquina nova.

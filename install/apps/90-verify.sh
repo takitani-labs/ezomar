@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# SC2015: o padrão `teste && ok || bad` é seguro aqui porque ok() nunca falha.
+# SC2012: o ls só conta entradas, nome estranho não muda a contagem.
+# shellcheck disable=SC2015,SC2012
 set -euo pipefail
 
 # Verify the result instead of trusting that the modules above printed "ok".
@@ -11,7 +14,7 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=../lib/config.sh
 . "$SCRIPT_DIR/../lib/config.sh"
 
-export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$HOME/.cargo/bin:$PATH"
+export PATH="$HOME/.local/bin:$HOME/.local/share/mise/shims:$HOME/.npm-global/bin:$HOME/.cargo/bin:$PATH"
 
 FAIL=0
 ok()   { printf '  \033[32m✓\033[0m %s\n' "$1"; }
@@ -19,7 +22,7 @@ bad()  { printf '  \033[31m✗\033[0m %s\n' "$1"; FAIL=1; }
 skip() { printf '  \033[33m-\033[0m %s\n' "$1"; }
 
 echo "[ezomar][verify] Ferramentas"
-for t in zsh node atuin bw chezmoi claude git mosh jq uv; do
+for t in zsh node atuin bw chezmoi claude git jq uv; do
   command -v "$t" >/dev/null 2>&1 && ok "$t" || bad "$t ausente"
 done
 
@@ -90,7 +93,10 @@ if [ -f "$REF" ] && command -v jq >/dev/null 2>&1; then
 fi
 
 echo "[ezomar][verify] Agentes"
-for t in herdr codex gemini grok ai-usagebar pw-keepalive cli-proxy-api pidbox; do
+# pidbox é opt-in (68); só entra na conta quando foi pedido.
+TOOLS=(herdr codex gemini grok ai-usagebar pw-keepalive cli-proxy-api)
+[ "${EZOMAR_INSTALL_PIDBOX:-}" = true ] && TOOLS+=(pidbox)
+for t in "${TOOLS[@]}"; do
   command -v "$t" >/dev/null 2>&1 && ok "$t" || bad "$t ausente"
 done
 if [ -x "$HOME/.kimi-code/bin/kimi" ]; then
@@ -136,17 +142,13 @@ fi
 if [ -n "${EZOMAR_TOOLS_REPO:-}" ]; then
   DIR="$(ezomar_tools_dir)"
   [ -d "$DIR/.git" ] && ok "repo de ferramentas em $DIR" || bad "repo de ferramentas não clonado em $DIR"
-  [ -L "$HOME/.local/bin/mrig" ] && ok "mrig" || bad "mrig não linkado"
   systemctl --user is-enabled claude-auth-preflight.service >/dev/null 2>&1 \
     && ok "claude-auth-preflight.service habilitado" || bad "claude-auth-preflight.service não habilitado"
 else
-  skip "EZOMAR_TOOLS_REPO não definido: mrig e preflight não conferidos"
+  skip "EZOMAR_TOOLS_REPO não definido: preflight não conferido"
 fi
 
 echo "[ezomar][verify] Resiliência"
-# Sem o janitor as worktrees dos agentes voltam a encher o disco em dias.
-systemctl --user is-active ezomar-worktree-janitor.timer >/dev/null 2>&1 \
-  && ok "ezomar-worktree-janitor.timer ativo" || bad "ezomar-worktree-janitor.timer inativo (módulo 79)"
 # O teto de inodes do /tmp é o limite que ninguém olha até ele parar a máquina:
 # num tmpfs cheio de arquivo pequeno o espaço sobra e o inode acaba, e aí nada
 # consegue criar arquivo, nem o mount.cifs de um NAS. Medido aqui em 2026-08-29.
@@ -160,14 +162,29 @@ if IT="$(df -i /tmp 2>/dev/null | awk 'NR==2{print $2}')" && [ -n "$IT" ]; then
     ok "inodes do /tmp em ${IP}% (teto padrão $IT)"
   fi
 fi
-[ "$(cat /proc/sys/kernel/sysrq)" = "1" ] && ok "kernel.sysrq=1" || bad "kernel.sysrq=$(cat /proc/sys/kernel/sysrq) (Alt+SysRq+F indisponível)"
-[ -f "$HOME/.config/systemd/user/session.slice.d/ezomar-oom-guard.conf" ] \
-  && ok "session.slice MemoryMin" || bad "drop-in do session.slice ausente"
-if systemctl --user cat herdr.service >/dev/null 2>&1; then
-  [ -f "$HOME/.config/systemd/user/herdr.service.d/ezomar-oom-guard.conf" ] \
-    && ok "herdr.service MemoryMax" || bad "drop-in de memória do herdr ausente"
+# sysrq, os drop-ins de memória e o watchdog são opt-in (módulos 80 e 82): o
+# padrão é não mexer em /etc nem no kernel. Cobrar o que ninguém pediu fazia
+# toda instalação padrão terminar com este módulo falhado, então só se confere
+# o que a flag ligou, aqui ou em ~/.config/ezomar/config.sh.
+if [ "${EZOMAR_OOM_SYSCTL:-}" = "true" ]; then
+  [ "$(cat /proc/sys/kernel/sysrq)" = "1" ] && ok "kernel.sysrq=1" || bad "kernel.sysrq=$(cat /proc/sys/kernel/sysrq) (Alt+SysRq+F indisponível)"
+  # O módulo 80 só chega nos cgroups com as duas flags ligadas.
+  if [ "${EZOMAR_OOM_CGROUPS:-}" = "true" ]; then
+    [ -f "$HOME/.config/systemd/user/session.slice.d/ezomar-oom-guard.conf" ] \
+      && ok "session.slice MemoryMin" || bad "drop-in do session.slice ausente"
+    if systemctl --user cat herdr.service >/dev/null 2>&1; then
+      [ -f "$HOME/.config/systemd/user/herdr.service.d/ezomar-oom-guard.conf" ] \
+        && ok "herdr.service MemoryMax" || bad "drop-in de memória do herdr ausente"
+    fi
+  else
+    skip "limites de memória desligados (EZOMAR_OOM_CGROUPS)"
+  fi
+else
+  skip "sysrq e limites de memória desligados (EZOMAR_OOM_SYSCTL)"
 fi
-if [ -e /dev/watchdog ]; then
+if [ "${EZOMAR_INSTALL_WATCHDOG:-}" != "true" ]; then
+  skip "watchdog de hardware desligado (EZOMAR_INSTALL_WATCHDOG)"
+elif [ -e /dev/watchdog ]; then
   RT="$(systemctl show -p RuntimeWatchdogUSec --value 2>/dev/null || echo 0)"
   [ -n "$RT" ] && [ "$RT" != "0" ] && ok "watchdog de hardware armado ($RT)" || bad "watchdog de hardware desarmado"
 else

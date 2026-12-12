@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2015,SC2016,SC2329
+# (ok/info sempre retornam 0; o código em aspas simples é para `bash -c`; o
+# scan_repo é chamado pelo xargs, por isso parece nunca invocado.)
 # Run on the OLD machine, before formatting it.
 #
 # install.sh answers "is the new machine built?". This answers the question that
@@ -177,7 +180,7 @@ if [ -f "$EZOMAR_CONFIG_FILE" ]; then
     grep -q "^$v=" "$EZOMAR_CONFIG_FILE" && ok "$v definido" || bad "$v ausente em $EZOMAR_CONFIG_FILE"
   done
   grep -q '^EZOMAR_TOOLS_REPO=' "$EZOMAR_CONFIG_FILE" && ok "EZOMAR_TOOLS_REPO definido" \
-    || bad "EZOMAR_TOOLS_REPO ausente: sem ele mrig e o preflight não voltam (uma linha em $EZOMAR_CONFIG_FILE)"
+    || bad "EZOMAR_TOOLS_REPO ausente: sem ele o repo de ferramentas e o preflight não voltam (uma linha em $EZOMAR_CONFIG_FILE)"
 else
   bad "$EZOMAR_CONFIG_FILE não existe"
 fi
@@ -466,8 +469,6 @@ echo "[ezomar][preformat] ── daqui para baixo é só medição; nada disso r
 # --- 9. state nothing versions (copy by hand if it matters) --------------------
 section "Estado que ninguém versiona (copie à mão se importar)"
 for s in "$HOME/.claude.json|servers MCP e estado do Claude Code (reaplicar com claude mcp add)" \
-         "$HOME/.local/state/meeting-rig|transcrições e recaps do mrig" \
-         "$HOME/.config/meeting-rig/context.md|contexto pessoal do mrig" \
          "$HOME/.config/herdr/session.json|índice persistente da frota do herdr" \
          "$HOME/.grok|login do Grok (refazer com grok login)"; do
   path="${s%%|*}"; what="${s#*|}"
@@ -522,7 +523,7 @@ for f in "$HOME"/.local/bin/*; do
   case "$head" in '#!'*sh|'#!'*sh\ *|'#!'*bash*|'#!'*zsh*) ;; *) continue ;; esac
   BIN_N=$(( BIN_N + 1 ))
   case "${f##*/}" in
-    bw|chezmoi|cli-proxy-api|ai-usagebar*|pidbox|mrig|pw-keepalive|claude-session-profile|herdr-switch-agent-profile)
+    bw|chezmoi|cli-proxy-api|ai-usagebar*|pidbox|pw-keepalive|claude-session-profile|herdr-switch-agent-profile)
       BIN_KNOWN=$(( BIN_KNOWN + 1 )) ;;                      # um módulo do ezomar reinstala
     distrobox-*|jetbrains-toolbox|activate-global-python-argcomplete)
       BIN_KNOWN=$(( BIN_KNOWN + 1 )) ;;                      # vem de pacote

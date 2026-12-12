@@ -22,5 +22,10 @@ install -D -m 0755 "$TPL/ezomar-tmp-guard" "$BIN_DIR/ezomar-tmp-guard"
 install -D -m 0644 "$TPL/ezomar-tmp-guard.service" "$UNIT_DIR/ezomar-tmp-guard.service"
 install -D -m 0644 "$TPL/ezomar-tmp-guard.timer" "$UNIT_DIR/ezomar-tmp-guard.timer"
 systemctl --user daemon-reload
-systemctl --user enable --now ezomar-tmp-guard.timer >/dev/null 2>&1 || true
+# Timer que não liga é falha: escondida atrás de `|| true`, o resumo do apps.sh
+# dizia que deu certo e nada ficava agendado.
+if ! systemctl --user enable --now ezomar-tmp-guard.timer >/dev/null 2>&1; then
+  say "Não consegui ligar o ezomar-tmp-guard.timer; veja: systemctl --user status ezomar-tmp-guard.timer" >&2
+  exit 1
+fi
 say "Avisa quando o disco passar de ${EZOMAR_DISK_WARN:-85}%, dizendo quem ocupa. Log: ~/.local/state/ezomar/tmp-guard.log"

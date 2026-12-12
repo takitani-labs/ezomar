@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# shellcheck disable=SC2016,SC2029,SC2329  # aspas simples e $ remotos de propósito: os comandos expandem dentro da VM, via ssh
 # Rehearse ezomar against a throwaway Omarchy VM before formatting the real one.
 #
 # The ezdora version of this was three lines: rsync the tree, run install.sh.
@@ -80,7 +81,6 @@ declare -A NOTE=(
   [69-herdr-profile-switch.sh]="instala helper e keybinding Codex/Claude no herdr"
   [70-collie.sh]="opt-in; com EZOMAR_AUTOMATED=true ele pula sem perguntar"
   [72-tools-repo.sh]="no-op sem EZOMAR_TOOLS_REPO; com ele, precisa de chave SSH na VM"
-  [74-meeting-rig.sh]="pula sem o repo de ferramentas"
   [76-claude-auth-preflight.sh]="pula sem o repo de ferramentas"
   [78-pw-keepalive.sh]="instala o daemon; só avisa que op/bw faltam"
   [80-oom-guard.sh]="sysctl + drop-ins de usuário; o teto da frota depende de herdr.service"
@@ -154,9 +154,6 @@ remote_run() {
   # Same value install.sh uses: it is what makes 70-collie skip instead of
   # asking a question, and the harness is testing the automated path.
   export EZOMAR_AUTOMATED="${EZOMAR_AUTOMATED:-true}"
-  # Default off in a VM: mrig setup downloads a whisper model, which is minutes
-  # and gigabytes for a machine that gets deleted. Override to exercise it.
-  export EZOMAR_SKIP_MRIG_SETUP="${EZOMAR_SKIP_MRIG_SETUP:-true}"
 
   local m missing=()
   for m in "${modules[@]}"; do

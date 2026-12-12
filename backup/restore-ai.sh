@@ -102,7 +102,7 @@ LEGACY_PATHS=(
   .config/opencode .local/share/opencode
   .cli-proxy-api .cli-proxy-api-exato .config/ai-usagebar
   .ssh .gnupg .aws .kube .config/gh .pgpass .npmrc .docker/config.json
-  .bw-profiles .config/meeting-rig
+  .bw-profiles
 )
 
 # --- o que o tarball diz que tem -------------------------------------------------

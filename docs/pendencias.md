@@ -113,3 +113,20 @@ Os skills do Matt Pocock saíram. Candidatos a sair também:
 - O job de dedup do Tatuazul (`dedup-ml-delta`) fica com o agente do Tatuazul.
   Aqui ele só ganhou peso mínimo de CPU e disco, num drop-in em
   `~/.config/systemd/user/dedup-ml-delta.service.d/`.
+
+## Format: o que ainda não volta sozinho
+
+Duas lacunas da auditoria de dezembro ficaram para depois.
+
+A chave local do CLIProxyAPI (bug 8 da auditoria). Numa instalação sem
+restore-ai, o 60 gera uma chave aleatória nova em `~/.cli-proxy-api/config.yaml`,
+e os perfis do codex e do gemini que voltam pelo chezmoi continuam com a antiga:
+dá 401. O 62-cliproxyapi-exato ainda reescreve o `codex-exato/settings.json`, que
+é do chezmoi, e cria desvio. O caminho é o 60 e o 62 reaproveitarem a chave que
+os perfis do chezmoi já carregam, em vez de sortear outra. Com o restore-ai o
+`config.yaml` antigo volta e o problema não aparece.
+
+Ferramentas pequenas que nenhum módulo reinstala: `session-manager-plugin` e
+`crane` (binários soltos em `~/.local/bin`), `js-beautify` (npm global) e o
+`tpff`, que é um `npm link` para `~/work/repos/takitani-labs/tpff/packages/cli`.
+Depois do format, reinstalar à mão ou levar para o mise.

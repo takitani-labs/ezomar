@@ -26,6 +26,11 @@ if ! DIR="$(ezomar_tools_dir)"; then
   exit 0
 fi
 PRE="$DIR/scripts/claude-auth-preflight.sh"
+if [ ! -d "$DIR/.git" ]; then
+  # O 72 adia o clone quando o gh ainda não tem login; aqui é a mesma espera.
+  echo "[ezomar][claude-auth] $DIR ainda não foi clonado (o 72 adiou). Pulando por ora."
+  exit 0
+fi
 if [ ! -x "$PRE" ]; then
   echo "[ezomar][claude-auth] $PRE não existe ou não é executável (o módulo 72 clonou?)." >&2
   exit 1

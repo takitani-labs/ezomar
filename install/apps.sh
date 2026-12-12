@@ -50,6 +50,12 @@ for script in "$SCRIPT_DIR/apps"/*.sh; do
   fi
 done
 
+# O format-day lê esta lista para mostrar o que falhou sem ter de passar a saída
+# por um pipe (que tiraria o terminal dos módulos interativos).
+if [ -n "${EZOMAR_FAILED_MODULES_FILE:-}" ]; then
+  printf '%s\n' "${FAILED[@]}" >"$EZOMAR_FAILED_MODULES_FILE"
+fi
+
 echo
 if [ ${#FAILED[@]} -gt 0 ]; then
   echo "[ezomar] Módulos com falha: ${FAILED[*]}"

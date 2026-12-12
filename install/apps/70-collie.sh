@@ -45,12 +45,37 @@ build_web_if_stale() {
   echo "[ezomar][collie] PWA compilado em web/dist."
 }
 
+# No dia do format este módulo roda ANTES do restore-repos, que é quem clona o
+# collie de volta. Sem o clone não há o que compilar aqui, e o collie.service
+# (que vem do chezmoi) sobe servindo 404 em `/`. Por isso o modo --build-only:
+# só o PWA, sem pergunta e sem mexer no plugin, para rodar depois do clone.
+#   bash install/apps/70-collie.sh --build-only
+BUILD_ONLY=false
+[ "${1:-}" = "--build-only" ] && BUILD_ONLY=true
+
+if [ "$BUILD_ONLY" = true ]; then
+  if [ ! -d "$COLLIE_REPO_DIR/web" ]; then
+    echo "[ezomar][collie] Sem clone em $COLLIE_REPO_DIR; nada a compilar."
+    exit 0
+  fi
+  command -v bun >/dev/null 2>&1 || {
+    echo "[ezomar][collie] bun não encontrado; não dá para compilar o PWA." >&2
+    exit 1
+  }
+  build_web_if_stale
+  exit 0
+fi
+
 if [ -d "$COLLIE_REPO_DIR/web" ]; then
   if command -v bun >/dev/null 2>&1; then
     build_web_if_stale || true
   else
     echo "[ezomar][collie] bun não encontrado; não dá para compilar o PWA."
   fi
+else
+  echo "[ezomar][collie] PWA adiado: ainda não há clone em $COLLIE_REPO_DIR."
+  echo "[ezomar][collie] Depois que o restore-repos clonar, compile com:"
+  echo "[ezomar][collie]   bash $(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)/70-collie.sh --build-only"
 fi
 
 if ! command -v herdr >/dev/null 2>&1; then

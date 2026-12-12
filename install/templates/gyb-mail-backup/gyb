@@ -1,0 +1,4 @@
+#!/bin/sh
+# GYB rodando do código-fonte num venv próprio (73-gyb-mail-backup). O build
+# PyInstaller do upstream quebra com o forkserver do Python 3.14.
+exec "$HOME/.local/share/gyb-src/.venv/bin/python" "$HOME/.local/share/gyb-src/gyb.py" "$@"

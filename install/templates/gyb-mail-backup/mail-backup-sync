@@ -1,0 +1,69 @@
+#!/bin/bash
+# Backup incremental do Gmail com o GYB, uma conta por vez. O GYB nunca apaga
+# .eml locais: o que sai da caixa continua no backup.
+#
+# Instalado pelo ezomar (73-gyb-mail-backup); quem dispara é o mail-backup.timer
+# do chezmoi, de hora em hora.
+#
+# As contas vêm de ~/.config/ezomar/config.sh, lidas a cada execução:
+#   EZOMAR_GYB_ACCOUNTS="eu@empresa.com:empresa eu@gmail.com:pessoal"
+#                         e-mail:pasta dentro de EZOMAR_GYB_BACKUP_DIR
+#   EZOMAR_GYB_BACKUP_DIR   default ~/mail-backup
+#   EZOMAR_GYB_FULL_HOUR    hora (00-23) da rodada completa; default 04
+#
+# Os tokens OAuth (~/.config/gyb/<email>.cfg) e o client_secrets.json voltam
+# pelo restore-ai. Antes disso não há o que rodar, e a unit sai limpa em vez de
+# falhar de hora em hora. Já sem EZOMAR_GYB_ACCOUNTS a unit FALHA de propósito:
+# o timer ligado com a lista vazia é backup parado sem ninguém saber.
+set -uo pipefail
+
+CONFIG="${EZOMAR_CONFIG_FILE:-$HOME/.config/ezomar/config.sh}"
+# shellcheck disable=SC1090
+[ -r "$CONFIG" ] && . "$CONFIG"
+
+GYB_CONFIG="$HOME/.config/gyb"
+BACKUP_DIR="${EZOMAR_GYB_BACKUP_DIR:-$HOME/mail-backup}"
+FULL_HOUR="${EZOMAR_GYB_FULL_HOUR:-04}"
+
+if [ -z "${EZOMAR_GYB_ACCOUNTS:-}" ]; then
+  echo "EZOMAR_GYB_ACCOUNTS não definido em $CONFIG; nenhuma conta para salvar." >&2
+  exit 1
+fi
+if [ ! -r "$GYB_CONFIG/client_secrets.json" ]; then
+  echo "Sem $GYB_CONFIG/client_secrets.json (volta no restore-ai); pulando."
+  exit 0
+fi
+
+mkdir -p "$BACKUP_DIR"
+exec 9>"$BACKUP_DIR/.sync.lock"
+flock -n 9 || { echo "sync anterior ainda rodando"; exit 0; }
+
+# Uma carga inicial longa costuma rodar como unit transitória gyb-*-initial
+# (systemd-run). Duas instâncias do GYB na mesma pasta brigam pelo sqlite.
+if systemctl --user list-units --state=active --plain --no-legend 'gyb-*-initial*' 2>/dev/null | grep -q .; then
+  echo "backup inicial ainda rodando"; exit 0
+fi
+
+# As rodadas de hora em hora pulam o refresh de labels das mensagens já salvas
+# (~1,5 h para 220 mil); a rodada de FULL_HOUR faz o refresh completo.
+fast=--fast-incremental
+[ "$(date +%H)" = "$FULL_HOUR" ] && fast=
+
+rc=0
+for acct in $EZOMAR_GYB_ACCOUNTS; do
+  email=${acct%%:*}; dir=${acct#*:}
+  [ "$dir" = "$acct" ] && dir=$email
+  if [ ! -r "$GYB_CONFIG/$email.cfg" ]; then
+    # Sem o token o GYB abriria o fluxo OAuth interativo e travaria a unit.
+    echo "== $email: sem $GYB_CONFIG/$email.cfg; autorize com: gyb --email $email --config-folder $GYB_CONFIG --action estimate"
+    rc=1; continue
+  fi
+  echo "== $(date -Is) $email"
+  # $fast vazio na rodada completa: sem aspas de propósito.
+  # shellcheck disable=SC2086
+  "$HOME/.local/bin/gyb" --email "$email" --config-folder "$GYB_CONFIG" \
+    --local-folder "$BACKUP_DIR/$dir" --action backup --spam-trash $fast 2>&1 \
+    | tr '\r' '\n' | grep -v -e '^backed up' -e '^[[:space:]]*$'
+  [ "${PIPESTATUS[0]}" = 0 ] || rc=1
+done
+exit $rc

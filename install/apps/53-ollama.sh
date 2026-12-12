@@ -15,7 +15,7 @@ set -euo pipefail
 # localhost:11434, a porta que o `en` já usa.
 #
 # Botões:
-#   EZOMAR_OLLAMA_VERSION   release do GitHub (padrão: a mais recente)
+#   EZOMAR_OLLAMA_VERSION   release do GitHub, ex: v0.40.22 (padrão: a mais recente)
 #   EZOMAR_OLLAMA_MODELS    modelos a baixar, separados por espaço (padrão gemma4:e4b)
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -26,17 +26,49 @@ MODELS="${EZOMAR_OLLAMA_MODELS-gemma4:e4b}"
 
 say() { echo "[ezomar][ollama] $*"; }
 
-version="${EZOMAR_OLLAMA_VERSION:-$(gh release view -R ollama/ollama --json tagName -q .tagName 2>/dev/null || true)}"
-[ -n "$version" ] || { say "Não consegui descobrir a versão do Ollama (gh)." >&2; exit 1; }
+# O gh só fica logado depois do restore-ai, e o format-day roda este módulo
+# antes dele. Por isso a versão vem da API pública do GitHub (sem token, 60
+# consultas por hora bastam) e o download é a URL pública da release; o gh logado
+# entra só como alternativa. Se nenhum dos dois responder e o Ollama já estiver
+# instalado, segue com o que tem em vez de derrubar o install.sh.
+latest_version() {
+  local v
+  v="$(curl -fsSL -m 15 -H 'Accept: application/vnd.github+json' \
+        https://api.github.com/repos/ollama/ollama/releases/latest 2>/dev/null \
+      | jq -r '.tag_name // empty' 2>/dev/null || true)"
+  if [ -z "$v" ] && command -v gh >/dev/null 2>&1; then
+    v="$(gh release view -R ollama/ollama --json tagName -q .tagName 2>/dev/null || true)"
+  fi
+  printf '%s' "$v"
+}
 
 current="$("$APP/bin/ollama" --version 2>/dev/null | grep -oE '[0-9]+\.[0-9]+\.[0-9]+' | tail -1 || true)"
-if [ "v$current" = "$version" ]; then
+version="${EZOMAR_OLLAMA_VERSION:-$(latest_version)}"
+# As tags do upstream têm o v na frente; aceita "0.40.22" e "v0.40.22" igual,
+# senão a comparação abaixo nunca bate e a URL de download dá 404.
+if [ -n "$version" ]; then version="v${version#v}"; fi
+
+if [ -z "$version" ]; then
+  if [ -n "$current" ]; then
+    say "Não consegui consultar a release mais recente; mantendo a v$current instalada." >&2
+  else
+    say "Não consegui descobrir a versão do Ollama (api.github.com nem gh responderam)." >&2
+    say "Defina EZOMAR_OLLAMA_VERSION=vX.Y.Z e rode de novo." >&2
+    exit 1
+  fi
+elif [ "v$current" = "$version" ]; then
   say "Já na $version."
 else
   tmp="$(mktemp -d)"
-  gh release download "$version" -R ollama/ollama -p 'ollama-linux-amd64.tar.zst' -D "$tmp"
+  trap 'rm -rf "$tmp" "$APP.new"' EXIT
+  asset="ollama-linux-amd64.tar.zst"
+  if ! curl -fsSL -m 900 -o "$tmp/$asset" \
+       "https://github.com/ollama/ollama/releases/download/$version/$asset"; then
+    rm -f "$tmp/$asset"
+    gh release download "$version" -R ollama/ollama -p "$asset" -D "$tmp"
+  fi
   rm -rf "$APP.new" && mkdir -p "$APP.new"
-  tar -C "$APP.new" --exclude='lib/ollama/cuda_v*' -xf "$tmp/ollama-linux-amd64.tar.zst"
+  tar -C "$APP.new" --exclude='lib/ollama/cuda_v*' -xf "$tmp/$asset"
   rm -rf "$tmp" "$APP" && mv "$APP.new" "$APP"
   say "Instalado $version em $APP."
 fi
@@ -52,6 +84,10 @@ for _ in $(seq 1 30); do
   sleep 1
 done
 for m in $MODELS; do
-  "$HOME/.local/bin/ollama" pull "$m" >/dev/null && say "Modelo pronto: $m"
+  if "$HOME/.local/bin/ollama" pull "$m" >/dev/null; then
+    say "Modelo pronto: $m"
+  else
+    say "Aviso: falhou baixar o modelo $m; o en/en-prompt não traduz sem ele. Rode: ollama pull $m" >&2
+  fi
 done
 say "Ollama $(curl -fsS -m 2 localhost:11434/api/version | jq -r .version) em localhost:11434."

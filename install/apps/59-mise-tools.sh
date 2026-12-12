@@ -47,7 +47,13 @@ done
 # binário no PATH. Aqui isso é ruído: quem manda no PATH é o chezmoi. Ele é
 # idempotente, então rodar de novo depois de uma restauração não quebra nada,
 # mas também não há motivo para rodar.
-if command -v kimi >/dev/null 2>&1 || [ -x "$HOME/.kimi-code/bin/kimi" ]; then
+#
+# O teste é pelo binário nativo e não por `command -v kimi`: o Omarchy declara o
+# kimi no omarchy-tools.toml do mise com lazy_bins, e o `mise reshim --system`
+# deixa um shim ~/.local/share/mise/shims/kimi no PATH antes de existir qualquer
+# ~/.kimi-code. Com `command -v` o instalador nunca rodava, e o 64-kimi-profiles
+# saía sem criar perfil nenhum porque o binário nativo não estava lá.
+if [ -x "$HOME/.kimi-code/bin/kimi" ]; then
   echo "[ezomar][mise] kimi já presente ($("$HOME/.kimi-code/bin/kimi" --version 2>/dev/null || echo '?'))."
 elif [ "${EZOMAR_INSTALL_KIMI:-true}" != true ]; then
   echo "[ezomar][mise] kimi ausente; instalação desligada por EZOMAR_INSTALL_KIMI."

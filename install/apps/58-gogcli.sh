@@ -42,15 +42,25 @@ esac
 
 latest="$(curl -fsSL "https://api.github.com/repos/$REPO/releases/latest" 2>/dev/null \
   | grep -oP '"tag_name"\s*:\s*"\K[^"]+' | head -1 || true)"
+# Sem resposta da API (rede, rate limit do GitHub) não dá para saber a versão.
+# Se o binário já existe, isso é só "não atualizei hoje" e não falha; se não
+# existe, o gog ficou sem instalar e o módulo tem que sair com erro, senão o
+# resumo do apps.sh diz que deu tudo certo.
 if [ -z "$latest" ]; then
-  say "Não consegui consultar o último release; pulando." >&2
-  exit 0
+  if [ -x "$BIN" ]; then
+    say "Não consegui consultar o último release; mantendo o gog instalado." >&2
+  else
+    say "Não consegui consultar o último release e o gog não está instalado." >&2
+    exit 1
+  fi
 fi
 
 current=""
 [ -x "$BIN" ] && current="v$("$BIN" --version 2>/dev/null | grep -oP '[0-9]+\.[0-9]+\.[0-9]+' | head -1 || true)"
 
-if [ "$current" = "$latest" ]; then
+if [ -z "$latest" ]; then
+  :
+elif [ "$current" = "$latest" ]; then
   say "Já na versão $latest."
 else
   url="https://github.com/$REPO/releases/download/$latest/gogcli_${latest#v}_linux_${asset_arch}.tar.gz"

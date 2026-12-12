@@ -57,9 +57,16 @@ done
 if ! sudo test -s "$CRED"; then
   pass="$(secret-tool lookup server "$SERVER" protocol smb user "$USER_NAME" service zeus-mount 2>/dev/null || true)"
   if [ -z "$pass" ]; then
-    say "Senha do NAS não está no chaveiro; sem ela só o Public monta. Grave com:" >&2
+    # No disco recém-formatado o chaveiro só volta no restore-ai, que roda
+    # depois do install.sh. Sem a senha não há o que escrever no fstab, mas isso
+    # é etapa adiada, não falha: o format-day roda este módulo de novo depois do
+    # restore-ai, e fora dele basta rodar o comando abaixo.
+    say "Senha do NAS ainda não está no chaveiro; shares do ZEUS adiados." >&2
+    say "Se ela não voltar com o restore-ai, grave com:" >&2
     say "  secret-tool store --label='ZEUS SMB' server $SERVER protocol smb user $USER_NAME service zeus-mount" >&2
-    exit 1
+    say "Depois rode de novo:" >&2
+    say "  bash $SCRIPT_DIR/89-zeus-mount.sh" >&2
+    exit 0
   fi
   printf 'username=%s\npassword=%s\n' "$USER_NAME" "$pass" \
     | sudo install -D -m 600 -o root -g root /dev/stdin "$CRED"
@@ -93,8 +100,8 @@ done
 
 # Com o gvfs os shares apareciam sozinhos na lateral do gerenciador de arquivos.
 # Montagens de kernel com automount ficam desmontadas quando paradas e não
-# aparecem lá; um favorito do GTK por share devolve os atalhos (o Nautilus e o
-# flea leem o mesmo arquivo). Entrar no favorito dispara o automount.
+# aparecem lá; um favorito do GTK por share devolve os atalhos (o Nautilus lê
+# esse arquivo). Entrar no favorito dispara o automount.
 BOOKMARKS="$HOME/.config/gtk-3.0/bookmarks"
 mkdir -p "$(dirname -- "$BOOKMARKS")"
 for s in "${SHARES[@]}"; do
@@ -105,4 +112,8 @@ for s in "${SHARES[@]}"; do
   fi
 done
 
-"$BIN_DIR/zeus-mount"
+# Um share fora do ar (NAS desligado, rede caída) não desfaz nada do que foi
+# configurado acima; o automount tenta de novo no próximo acesso.
+if ! "$BIN_DIR/zeus-mount"; then
+  say "Aviso: nem todos os shares responderam agora. Confira depois com: zeus-mount status" >&2
+fi

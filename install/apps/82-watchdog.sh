@@ -22,13 +22,19 @@ set -euo pipefail
 # voce estava fazendo. Arme quando travar de novo, nao antes.
 #
 #   EZOMAR_INSTALL_WATCHDOG=true bash install/apps/82-watchdog.sh
+#
+# O botão também vale em ~/.config/ezomar/config.sh, como o 90-verify supõe:
+# por isso o config é lido antes do teste.
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=../lib/config.sh
+. "$SCRIPT_DIR/../lib/config.sh"
+
 if [ "${EZOMAR_INSTALL_WATCHDOG:-}" != "true" ]; then
   echo "[ezomar][watchdog] Opt-in, pulando. Arme se a maquina voltar a travar por completo:"
   echo "[ezomar][watchdog]   EZOMAR_INSTALL_WATCHDOG=true bash install/apps/82-watchdog.sh"
   exit 0
 fi
 
-SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 TPL="$SCRIPT_DIR/../templates/watchdog/99-watchdog.conf"
 DROPIN="/etc/systemd/system.conf.d/99-watchdog.conf"
 SEC="${EZOMAR_WATCHDOG_SEC:-60}"

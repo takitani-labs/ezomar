@@ -60,39 +60,12 @@ wait_for_human() {
   say "$label verificado."
 }
 
+# O login do Bitwarden só serve se o módulo 20 conseguir usar a sessão. Antes
+# esta função aceitava qualquer perfil e qualquer sessão, enquanto o módulo 20
+# só lia ~/.bw-profiles/personal, e o dia passava daqui para morrer no chezmoi.
+# Agora a regra é uma só: a do próprio módulo 20.
 verify_bw() {
-  local session_file base profile session profile_dir
-  shopt -s nullglob
-  for session_file in "$HOME/.bw_session" "$HOME"/.bw_session_*; do
-    [ -s "$session_file" ] || continue
-    session="$(<"$session_file")"
-    base="${session_file##*/}"
-    if [[ "$base" == .bw_session_* ]]; then
-      profile="${base#.bw_session_}"
-      profile_dir="$HOME/.bw-profiles/$profile"
-      if BITWARDENCLI_APPDATA_DIR="$profile_dir" BW_SESSION="$session" bw status 2>/dev/null \
-        | grep -Eq '"status"[[:space:]]*:[[:space:]]*"unlocked"'; then
-        shopt -u nullglob
-        return 0
-      fi
-    else
-      if BW_SESSION="$session" bw status 2>/dev/null \
-        | grep -Eq '"status"[[:space:]]*:[[:space:]]*"unlocked"'; then
-        shopt -u nullglob
-        return 0
-      fi
-      for profile_dir in "$HOME"/.bw-profiles/*; do
-        [ -d "$profile_dir" ] || continue
-        if BITWARDENCLI_APPDATA_DIR="$profile_dir" BW_SESSION="$session" bw status 2>/dev/null \
-          | grep -Eq '"status"[[:space:]]*:[[:space:]]*"unlocked"'; then
-          shopt -u nullglob
-          return 0
-        fi
-      done
-    fi
-  done
-  shopt -u nullglob
-  bw status 2>/dev/null | grep -Eq '"status"[[:space:]]*:[[:space:]]*"unlocked"'
+  bash "$REPO_DIR/install/apps/20-age-key.sh" --check-vault
 }
 verify_op() {
   local session shorthand
@@ -179,8 +152,19 @@ step_install_bootstrap() {
   EZOMAR_INSTALL_ONLY='00-packages.sh 10-bitwarden-cli.sh' bash "$REPO_DIR/install.sh"
 }
 
+# O cofre que destrava a chave age. O 1Password vem primeiro: o ~/.config/op
+# (a conta cadastrada) já voltou no step_credentials e o op veio no 00. O
+# helper `ops` só chega com o chezmoi, então o login aqui é o op puro. O
+# Bitwarden é a reserva e vale do mesmo jeito: a regra é a do módulo 20.
+op_account() {
+  jq -r '.accounts[0]?.shorthand // empty' "$HOME/.config/op/config" 2>/dev/null || true
+}
 step_bw_login() {
-  wait_for_human "bw unlock" "Em outro terminal, rode 'bw login' se preciso e depois 'bws personal' ou 'bw unlock'." verify_bw
+  local account
+  account="$(op_account)"
+  local signin="op account add; depois (umask 077; op signin --raw > ~/.op_session)"
+  [ -n "$account" ] && signin="(umask 077; op signin --account $account --raw > ~/.op_session)"
+  wait_for_human "cofre" "Em outro terminal, entre no 1Password: $signin. Se o 1Password não der, o Bitwarden serve: bw login e depois (umask 077; bw unlock --raw > ~/.bw_session)." verify_bw
 }
 
 step_login_tools() {
@@ -271,13 +255,81 @@ step_chezmoi() {
   assert_chezmoi_converged
 }
 
+# O install.sh sai com erro se qualquer módulo falhar, e muitos falham por coisa
+# pequena (um plugin, um webapp, a API do GitHub limitando). Derrubar o dia
+# inteiro aqui faria cada nova tentativa repetir todos os módulos, inclusive o
+# pull de modelo do Ollama. Mostra quem falhou e deixa o humano decidir, no
+# mesmo molde do EZOMAR_ALLOW_WIP_PARTIALS.
 step_remaining_install() {
-  EZOMAR_INSTALL_SKIP='00-packages.sh 10-bitwarden-cli.sh 20-age-key.sh 30-chezmoi.sh 35-shell.sh 58-npm-ai-clis.sh 90-verify.sh' \
-    bash "$REPO_DIR/install.sh"
+  local failed_file failed="" answer=""
+  failed_file="$(mktemp)"
+  if EZOMAR_FAILED_MODULES_FILE="$failed_file" \
+     EZOMAR_INSTALL_SKIP='10-bitwarden-cli.sh 20-age-key.sh 30-chezmoi.sh 35-shell.sh 58-npm-ai-clis.sh 90-verify.sh' \
+     bash "$REPO_DIR/install.sh"; then
+    rm -f "$failed_file"
+    return 0
+  fi
+  failed="$(xargs <"$failed_file" 2>/dev/null || true)"
+  rm -f "$failed_file"
+  # Sem lista de módulos, o install.sh caiu antes de rodar qualquer um (pacman
+  # sem rede, sudo recusado). Seguir aqui marcaria a etapa feita com nada
+  # instalado, então não há confirmação nem variável que libere.
+  [ -n "$failed" ] || die "install.sh falhou antes de rodar os módulos; veja a saída acima e rode de novo."
+  say "install.sh terminou com módulos em falha: $failed"
+  say "Para refazer só eles depois: EZOMAR_INSTALL_ONLY=\"$failed\" bash $REPO_DIR/install.sh"
+  if [ "${EZOMAR_ALLOW_INSTALL_FAILURES:-}" = true ]; then
+    say "Seguindo com módulos em falha, por EZOMAR_ALLOW_INSTALL_FAILURES."
+    return 0
+  fi
+  [ -t 0 ] \
+    || die "install-rest falhou. Revise a lista; EZOMAR_ALLOW_INSTALL_FAILURES=true segue depois de revisada."
+  read -r -p "[ezomar][format-day] Seguir mesmo assim? A etapa fica marcada como concluída. [y/N] " answer || true
+  case "$answer" in
+    y|Y|yes|s|S|sim) say "Seguindo com módulos em falha, por decisão humana." ;;
+    *) die "install-rest interrompido. Corrija e rode o format-day de novo." ;;
+  esac
 }
 
 step_full_restore() {
   EZOMAR_DEFER_HERDR_SESSION=true bash "$SCRIPT_DIR/restore-ai.sh" "$AI_BACKUP" --force
+}
+
+# O módulo 89 já passou no install-rest, mas sem chaveiro (ele só volta no
+# restore-ai) e então só adiou os shares do ZEUS. Com o chaveiro de volta, roda
+# de novo. Ele sai com zero quando a senha ainda não está lá, para o install.sh
+# ficar verde; por isso a etapa confere o arquivo de credencial e, sem ele, não
+# se dá por concluída: um novo format-day tenta de novo.
+zeus_credential_present() {
+  local cred=/etc/samba/credentials/zeus-shares
+  if [ -r "$cred" ]; then
+    [ -s "$cred" ]
+  else
+    sudo -n test -s "$cred" 2>/dev/null
+  fi
+}
+step_zeus_mount() {
+  bash "$REPO_DIR/install/apps/89-zeus-mount.sh"
+  zeus_credential_present && return 0
+  say "A senha do NAS não voltou com o restore-ai. Se o chaveiro acabou de ser"
+  say "restaurado, saia da sessão e entre de novo antes (o daemon ainda lê o antigo)."
+  say "Se mesmo assim faltar, grave-a no chaveiro com:"
+  say "  secret-tool store --label='ZEUS SMB' server ${ZEUS_HOST:-192.168.1.3} protocol smb user ${ZEUS_USER:-admin} service zeus-mount"
+  die "shares do ZEUS sem credencial. Depois de gravar a senha, rode o format-day de novo."
+}
+
+# 72 e 76 precisam do gh logado (o ezdora é privado) e o 64 precisa do clone
+# canônico do ezomar para gravar o caminho do hook que o chezmoi espera. As três
+# coisas só existem depois do restore-ai e do restore-repos.
+step_repo_modules() {
+  EZOMAR_INSTALL_ONLY='64-claude-quota-failover.sh 72-tools-repo.sh 76-claude-auth-preflight.sh' \
+    bash "$REPO_DIR/install/apps.sh"
+}
+
+# O 73 também já passou no install-rest, mas só liga o mail-backup.timer com o
+# ~/.config/gyb/client_secrets.json, que volta no restore-ai. Sem ele o módulo
+# pula com zero, então rodar de novo aqui é o que de fato liga o backup.
+step_gyb() {
+  bash "$REPO_DIR/install/apps/73-gyb-mail-backup.sh"
 }
 
 # Falha de clone é fatal por padrão: quase sempre significa chave SSH ainda não
@@ -306,6 +358,10 @@ step_restore_wip() {
     || die "restore-wip deixou pendências. Revise a lista; EZOMAR_ALLOW_WIP_PARTIALS=true segue depois de revisada."
   say "Seguindo com as pendências do WIP, por EZOMAR_ALLOW_WIP_PARTIALS."
 }
+# O clone do Collie só existe depois do restore-repos, e o 70 do install-rest
+# adiou o build do PWA. Sem o build o plugin do herdr sobe servindo 404 em `/`.
+# Sem clone o --build-only sai com zero; sem bun ou com build quebrado, falha.
+step_collie_build() { bash "$REPO_DIR/install/apps/70-collie.sh" --build-only; }
 step_profiles() { bash "$REPO_DIR/install/apps/66-claude-profile-restore.sh"; }
 
 step_session() {
@@ -386,18 +442,24 @@ step_start_herdr() {
 
 if ! done_before start-herdr; then guard_herdr; fi
 run_step credentials "restaurar .ssh/.gnupg" step_credentials
-run_step install-bootstrap "instalar base e cliente Bitwarden" step_install_bootstrap
-run_step login-bw "concluir e verificar o login Bitwarden" step_bw_login
+run_step install-bootstrap "instalar base e clientes dos cofres" step_install_bootstrap
+run_step login-bw "entrar no 1Password (ou no Bitwarden, de reserva)" step_bw_login
 run_step chezmoi "restaurar age e aplicar chezmoi" step_chezmoi
 run_step login-tools "instalar shell e Codex para os logins" step_login_tools
 run_step login-op "concluir e verificar o login do 1Password" step_op_login
 run_step install-rest "concluir os módulos idempotentes" step_remaining_install
 run_step restore-ai "restaurar todo o estado, adiando session.json" step_full_restore
+run_step gyb "ligar o backup de email com as credenciais do GYB restauradas" step_gyb
 run_step login-agents "conferir Claude e Codex (o restore costuma bastar)" step_agent_logins
 run_step restore-repos "reclonar repos nos caminhos absolutos" step_restore_repos
+run_step collie-build "compilar o PWA do Collie a partir do clone restaurado" step_collie_build
+run_step repo-modules "hook de cota, repo de ferramentas e preflight, com gh e clones de volta" step_repo_modules
 run_step restore-wip "reaplicar commits, stash, patches e não rastreados" step_restore_wip
 run_step profiles "reconstruir sessionId → perfil com o módulo 66" step_profiles
 run_step session "colocar e validar session.json" step_session
 run_step start-herdr "iniciar herdr somente depois do índice" step_start_herdr
+# Por último de propósito: sem a senha do NAS a etapa para, e ela não pode
+# segurar a frota, que não depende do ZEUS.
+run_step zeus-mount "montar os shares do ZEUS com o chaveiro restaurado" step_zeus_mount
 
 say "Restauração concluída. O checkpoint idempotente ficou em $STATE."

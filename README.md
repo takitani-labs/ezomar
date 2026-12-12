@@ -38,7 +38,7 @@ cofre, o antigen virou external do chezmoi). Os outros quatro estão aqui.
 
 Remedido numa VM com Omarchy **4.0.1** zerado, porque a base andou: agora ele já
 traz `claude`, `herdr`, `codex`, `gemini`, `grok`, `node`, `npm`, `jq`, `rsync` e
-`yay` de fábrica. Continuam faltando `zsh`, `mosh`, `atuin` e `bun`, e é por isso
+`yay` de fábrica. Continuam faltando `zsh`, `atuin` e `bun`, e é por isso
 que os módulos 56 e 58 hoje quase sempre só confirmam o que já existe. Eles ficam
 porque o repo também roda em Arch puro, onde nada disso vem junto.
 
@@ -48,9 +48,19 @@ node pelo **mise**, e instalar a versão do pacman por cima faz `/usr/bin/node`
 sombrear o shim do mise: medido na VM, `node` resolvia para o mise antes do
 `00-packages` e para o `/usr/bin` depois. Hoje as duas versões coincidem, e no dia
 em que divergirem o sintoma aparece longe da causa. Saíram junto `jq`, `libpulse`
-e `libnotify`, que o Omarchy já traz, e `uv`, `espeak-ng` e `zenity` viraram
-condicionais: só entram quando `EZOMAR_TOOLS_REPO` está definido, porque existem
-apenas para o meeting-rig.
+e `libnotify`, que o Omarchy já traz. `uv`, `espeak-ng` e `zenity` saíram junto com o
+meeting-rig, o único módulo que os usava; o `uv` que o 73 usa vem do mise.
+
+Depois a lista cresceu com o que a máquina usava todo dia e nenhum módulo
+instalava: ferramentas de backup e de disco, o `1password-cli` (o app desktop
+não entra), e os aplicativos `google-chrome`, `visual-studio-code-bin`,
+`voxtype-bin` (do repositório do Omarchy), `fuzzel` e `firefox` (do
+extra). O que só existe no AUR, hoje o `grok-bot-bin`, vai numa transação
+separada pelo `omarchy pkg aur add`, para um build quebrado não levar junto os
+pacotes do repositório. Uma falha no AUR vira aviso com o comando para rodar
+depois, e não falha do módulo: o 00 roda antes do cofre e do chezmoi no format
+day. O `rustup` fica de fora de propósito: o 54 instala pelo
+`sh.rustup.rs`, que cria o `~/.cargo/env` que os dotfiles leem.
 
 Duas coisas mudaram no 4.0.1 e custaram um módulo cada:
 
@@ -70,30 +80,30 @@ Rodam em ordem de nome, e a numeração importa.
 
 | Módulo | O que faz |
 |---|---|
-| `00-packages.sh` | o delta de pacotes via pacman |
+| `00-packages.sh` | o delta de pacotes via pacman, mais o que só existe no AUR (`grok-bot-bin`) |
 | `10-bitwarden-cli.sh` | binário oficial do `bw` em `~/.local/bin`, sem root |
 | `20-age-key.sh` | restaura a identidade age do Bitwarden |
 | `25-linger.sh` | liga o linger do usuário, para as units de usuário (borgmatic, ollama, herdr, timers) subirem no boot sem login |
 | `30-chezmoi.sh` | instala o chezmoi e aplica os dotfiles |
 | `35-shell.sh` | `chsh` para zsh, depois do chezmoi ter entregue o `.zshrc` |
 | `40-claude-plugins.sh` | marketplaces e os 10 plugins do Claude Code |
-| `43-agents-mcp.sh` | registra o MCP `chrome-devtools` (Chrome do dia a dia via CDP) no Codex, Gemini, Antigravity, Grok, pi, Copilot e opencode; o 42 cobre o Claude |
-| `44-claude-desktop.sh` | instala o Claude Desktop (chat, Cowork e Claude Code) pelo `claude-desktop` do AUR, que reempacota o .deb oficial da Anthropic |
 | `45-webapps.sh` | remove os web apps que o Omarchy instala e esta máquina não usa |
-| `46-flea.sh` | instala o Flea da release do GitHub (`flea-bin`) e o torna o gerenciador de arquivos padrão (pastas, diálogos de arquivo, Super+Shift+F) |
 | `48-ff.sh` | instala o `ff`, busca de arquivos estilo Everything (plocate + fd ao vivo + fzf), no Super+Shift+Espaço |
 | `50-personal.sh` | roda seus módulos privados, se houver |
 | `51-gaze.sh` | instala o Gaze (reconhecimento facial) no lock do Omarchy e no sudo, pelo instalador oficial |
 | `52-bt-idle-off.sh` | desconecta o fone Bluetooth depois de 20 min sem som (`EZOMAR_BT_IDLE_MIN`), para ele desligar sozinho |
 | `53-ollama.sh` | Ollama local na RX 7600 pelo Vulkan (release oficial no home, sem CUDA) e o `gemma4:e4b` do `en`/`en-prompt`; substituiu o túnel para o kage |
+| `54-rust.sh` | toolchain Rust (stable) em `~/.cargo` pelo `sh.rustup.rs`; alvos e toolchains extras opcionais, e `lld-link` -> `rust-lld` para cross-build Windows |
 | `55-tailscale.sh` | liga o Tailscale (pede para apagar o nó antigo antes do `up`), o operador e as rotas do `tailscale serve` em `EZOMAR_TAILSCALE_SERVE` |
 | `56-herdr.sh` | instala o herdr pelo instalador oficial e habilita o unit, se os dotfiles o trouxeram |
 | `58-npm-ai-clis.sh` | `codex`, `gemini` e `grok` via npm, em `~/.npm-global` |
 | `60-cliproxyapi.sh` | instala a API local para as subscriptions de IA, sua config secreta e unit de usuário |
 | `61-ai-usagebar.sh` | instala só o binário ai-usagebar, usado como backend de quotas pelo painel nativo |
 | `62-cliproxyapi-exato.sh` | cria a segunda instância do CLIProxyAPI para a conta Codex de trabalho |
+| `62-omarchy-plugins.sh` | restaura os plugins de usuário do omarchy-shell listados em `EZOMAR_OMARCHY_PLUGINS` (clone git ou cópia de um built-in) |
 | `64-codex-profiles.sh` | separa as contas do Codex CLI por `CODEX_HOME` e compartilha a configuração |
 | `64-kimi-profiles.sh` | cria uma pasta por conta extra do Kimi Code CLI (`KIMI_CODE_HOME`); a padrão fica em `~/.kimi-code` |
+| `65-agents-mcp.sh` | registra o MCP `chrome-devtools` (Chrome do dia a dia via CDP) no Codex, Gemini, Antigravity, Grok, pi, Copilot e opencode, depois dos módulos que instalam essas CLIs; o 42 cobre o Claude |
 | `65-agents-skills.sh` | instala `ezomar-sync-skills` e espelha os skills compartilhados de `~/.claude/skills` (brand, recon, triad, escadinha, etc.) para todos os perfis do Codex, Gemini/Antigravity, Kimi Code, pi e `~/.agents/skills`, sem sobrescrever symlinks nem pastas locais |
 | `65-agent-usage-accounts.sh` | abre uma aba por conta Claude/Codex no painel nativo de agentes do Omarchy |
 | `66-claude-profile-restore.sh` | instala o mapa de sessão para o herdr restaurar cada pane no perfil Claude correto |
@@ -103,11 +113,10 @@ Rodam em ordem de nome, e a numeração importa.
 | `70-collie.sh` | instala opcionalmente o plugin Collie, sem publicar o bridge |
 | `71-tropa.sh` | instala o `tropa`, helper do skill `tropadobolsonaro` (uma worktree e uma aba do herdr por tarefa, tocadas por agentes que não são Claude), e o elenco e os memes em `~/.config/tropa` sem pisar em edição local |
 | `72-tools-repo.sh` | clona seu repo privado de ferramentas, se `EZOMAR_TOOLS_REPO` estiver definido |
-| `74-meeting-rig.sh` | linka o `mrig` desse repo e roda o setup dele (venv + modelo) |
+| `73-gyb-mail-backup.sh` | instala o GYB do código-fonte (venv do uv), o wrapper `gyb` e o `mail-backup-sync`; liga o `mail-backup.timer` quando o `~/.config/gyb` já voltou |
 | `75-printers.sh` | recria as filas do CUPS listadas em `EZOMAR_PRINTERS` (`nome\|uri`, driver IPP Everywhere) |
 | `76-claude-auth-preflight.sh` | instala o unit que avisa de perfis deslogados antes do herdr subir |
 | `78-pw-keepalive.sh` | daemon que mantém as sessões do 1Password e Bitwarden vivas |
-| `79-worktree-janitor.sh` | timer de 6 em 6 horas que apaga as worktrees já mergeadas e paradas há 72h, e fecha o daemon do Codex que as prende; backup em `~/work/repos/.worktree-graveyard` |
 | `80-oom-guard.sh` | sysrq e reserva de root; os limites de cgroup são opt-in |
 | `81-sudoless-docker.sh` | põe o usuário no grupo `docker` (root sem senha, ao contrário do padrão do Omarchy); `EZOMAR_SUDOLESS_DOCKER=false` desliga |
 | `82-watchdog.sh` | opt-in: arma o watchdog de hardware em 60s |
@@ -173,12 +182,12 @@ export EZOMAR_AGE_ITEM="Nome do item no seu cofre"
 
 Um terceiro valor é opcional. Algumas ferramentas são pessoais demais para este
 repo e vivas demais para uma cópia vendorizada (uma cópia é uma segunda fonte de
-verdade, e envelhece em silêncio). Os módulos 72 a 76 instalam direto de um clone
+verdade, e envelhece em silêncio). Os módulos 72 e 76 instalam direto de um clone
 do seu repo de ferramentas, e pulam se ele não estiver definido:
 
 | Variável | O que é |
 |---|---|
-| `EZOMAR_TOOLS_REPO` | repo git com `tools/meeting-rig/` e `scripts/claude-auth-preflight.sh` |
+| `EZOMAR_TOOLS_REPO` | repo git com `scripts/claude-auth-preflight.sh` |
 | `EZOMAR_TOOLS_DIR` | onde clonar; padrão `~/work/repos/<org>/<repo>`, derivado da URL |
 
 O caminho padrão não é cosmético: o `.zshrc` dos dotfiles e o unit do preflight
@@ -187,8 +196,7 @@ editar nada.
 
 Botões de ajuste, todos com padrão razoável: `EZOMAR_HERDR_CHANNEL` (`preview`),
 `EZOMAR_HERDR_MEMORY_HIGH` e `EZOMAR_HERDR_MEMORY_MAX` (dimensionados pela RAM;
-128G dá 64G/72G), `EZOMAR_WATCHDOG_SEC` (60), `EZOMAR_SKIP_MRIG_SETUP` (`true`
-só linka, sem baixar o modelo).
+128G dá 64G/72G), `EZOMAR_WATCHDOG_SEC` (60).
 
 Todo o resto que for seu é preciso **depois** do chezmoi, então pode viajar
 junto com os dotfiles. Ponha em `~/.config/ezomar/apps/*.sh` no seu repo
@@ -564,6 +572,13 @@ EZOMAR_AI_BACKUP=/mnt/nas/ezomar-ai-....tar.zst \
 EZOMAR_WIP_BACKUP=/mnt/nas/ezomar-wip-....tar.zst \
   bash backup/format-day.sh
 ```
+
+Alguns módulos passam pelo install-rest antes de o que eles precisam voltar, e
+só adiam. O roteiro roda de novo cada um como etapa própria: o 73 (GYB) depois
+do `restore-ai`; o build do PWA do Collie (`70-collie.sh --build-only`) e o 64,
+o 72 e o 76 (hook de cota, repo de ferramentas e preflight) depois do
+`restore-repos`; e o 89 (ZEUS) por último, depois de o herdr subir, para a falta
+da senha do NAS não segurar a frota.
 
 ## O que o chezmoi não carrega, e o `backup/` carrega
 
