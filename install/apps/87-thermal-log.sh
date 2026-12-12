@@ -21,6 +21,28 @@ if ! command -v sensors >/dev/null 2>&1; then
   exit 0
 fi
 
+# O chip de sensores da placa-mãe (Nuvoton nas ASUS daqui) não carrega sozinho:
+# sem o módulo, o `sensors` só enxerga o processador e o NVMe, e as ventoinhas e
+# a VRM somem do log. O módulo vem de ~/.config/ezomar/config.sh, porque depende
+# da placa, e vai para /etc/modules-load.d, que um format apaga:
+#
+#   EZOMAR_SENSOR_MODULES="nct6775"
+# shellcheck source=../lib/config.sh
+. "$SCRIPT_DIR/../lib/config.sh"
+# O arquivo só é escrito depois que o modprobe deu certo: um módulo errado para a
+# placa viraria uma falha do systemd-modules-load em todo boot.
+for mod in ${EZOMAR_SENSOR_MODULES:-}; do
+  conf="/etc/modules-load.d/$mod.conf"
+  if [ ! -d "/sys/module/$mod" ] && ! sudo modprobe "$mod"; then
+    say "modprobe $mod falhou; confira a placa. Nada gravado em $conf." >&2
+    continue
+  fi
+  if [ ! -f "$conf" ]; then
+    echo "$mod" | sudo tee "$conf" >/dev/null
+    say "$mod passa a carregar no boot ($conf)."
+  fi
+done
+
 install -D -m 0755 "$TPL/ezomar-thermal-log" "$BIN_DIR/ezomar-thermal-log"
 install -D -m 0644 "$TPL/ezomar-thermal-log.service" "$UNIT_DIR/ezomar-thermal-log.service"
 install -D -m 0644 "$TPL/ezomar-thermal-log.timer" "$UNIT_DIR/ezomar-thermal-log.timer"

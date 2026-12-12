@@ -43,8 +43,23 @@ set -euo pipefail
 # fuse3, e sem ele todo .appimage morre com "error loading libfuse.so.2".
 # O Flea (gerenciador de arquivos) NÃO entra aqui: vem da release do GitHub,
 # pelo flea-bin do AUR, e quem instala é o módulo 46.
+# A segunda leva saiu da varredura do takidesk antes do format de dezembro de
+# 2026: pacotes que a máquina usava todo dia e que nenhum módulo instalava.
+#   borg borgmatic cifs-utils  o 91 (backup) e o 89 (ZEUS) pulavam calados sem
+#                              eles, e o backup noturno simplesmente não existia
+#   tailscale                  o 55 liga o serviço e recria as rotas do serve
+#   lm_sensors                 o 87 amostra a térmica com o `sensors`
+#   smartmontools nvme-cli compsize  saúde dos NVMe e o ganho real do zstd
+#   sshfs lazydocker           ferramentas de uso diário
+#   1password                  o app; o -cli acima não destrava o agente SSH
+# clang e llvm ficaram de fora de propósito. Esta instalação é sem -u, e o llvm
+# puxa o llvm-libs da versão do repositório; numa ISO com algumas semanas, o
+# mesa continua linkado no libLLVM antigo e a GPU some no reboot seguinte, sem
+# erro nenhum do pacman. Instale depois de um `omarchy update`.
 PKGS=(zsh atuin unzip mosh 1password-cli gitleaks shellcheck remmina freerdp qbittorrent
-  microsoft-edge-stable-bin fuse2)
+  microsoft-edge-stable-bin fuse2
+  borg borgmatic cifs-utils tailscale lm_sensors smartmontools nvme-cli compsize
+  sshfs lazydocker 1password)
 
 # Dependências do meeting-rig (módulo 74), que só roda quando o repo de
 # ferramentas está configurado. Instalar sempre deixaria dois pacotes de áudio e
@@ -56,6 +71,11 @@ fi
 
 MISSING=()
 for p in "${PKGS[@]}"; do
+  # O 1password conflita com o -beta; com --noconfirm o pacman responde "não" ao
+  # conflito e aborta a transação INTEIRA, levando junto borg e tailscale.
+  if [ "$p" = 1password ] && pacman -Qq 1password-beta 1password-beta-bin >/dev/null 2>&1; then
+    continue
+  fi
   pacman -Qi "$p" >/dev/null 2>&1 || MISSING+=("$p")
 done
 if [ ${#MISSING[@]} -eq 0 ]; then

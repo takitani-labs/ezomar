@@ -33,8 +33,17 @@ mkdir -p "$MOUNT"
 # mount só acontece quando alguém encosta no diretório.
 LINE="$SHARE $MOUNT cifs credentials=$CREDS,uid=$UID_N,gid=$GID_N,file_mode=0640,dir_mode=0750,vers=3.0,nofail,_netdev,x-systemd.automount,x-systemd.idle-timeout=600 0 0"
 
-if grep -q "^$SHARE " /etc/fstab; then
-  sed -i "s|^$SHARE .*|$LINE|" /etc/fstab
+# A linha é identificada pelo ponto de montagem (segundo campo), não pelo share:
+# o módulo 89 monta o MESMO share em /mnt/zeus/takitani, e casar pelo share
+# reescrevia aquela linha (ou as duas) com esta, perdendo a outra montagem.
+if awk -v m="$MOUNT" '$1 !~ /^#/ && $2 == m { found = 1 } END { exit !found }' /etc/fstab; then
+  # Cópia de segurança e troca atômica: um fstab truncado no meio deixa a
+  # máquina sem boot. O temporário fica em /etc para o mv ser um rename.
+  cp -p /etc/fstab /etc/fstab.bak-ezomar-zeus-backup
+  tmp="$(mktemp /etc/fstab.ezomar.XXXXXX)"
+  awk -v m="$MOUNT" -v l="$LINE" '$1 !~ /^#/ && $2 == m { print l; next } { print }' /etc/fstab > "$tmp"
+  chmod 0644 "$tmp"
+  mv -f "$tmp" /etc/fstab
   echo "fstab: linha atualizada"
 else
   printf '\n# ZEUS (NAS) para o repositorio borg\n%s\n' "$LINE" >> /etc/fstab

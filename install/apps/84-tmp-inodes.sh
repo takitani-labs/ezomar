@@ -38,6 +38,13 @@ set -euo pipefail
 #
 # Botões: EZOMAR_TMP_INODES (padrão 4m), EZOMAR_TMP_ON_DISK (padrão false)
 
+# Os botões também podem morar em ~/.config/ezomar/config.sh, que viaja no
+# chezmoi: uma máquina que já decidiu pelo /tmp em disco não deveria depender de
+# alguém lembrar a variável no dia do format.
+SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=../lib/config.sh
+. "$SCRIPT_DIR/../lib/config.sh"
+
 WANT="${EZOMAR_TMP_INODES:-4m}"
 ON_DISK="${EZOMAR_TMP_ON_DISK:-false}"
 DROPIN_DIR="/etc/systemd/system/tmp.mount.d"
@@ -68,14 +75,16 @@ if [ "$ON_DISK" = "true" ]; then
   # a ser um diretório comum do sistema de arquivos raiz. Vale no próximo boot,
   # de propósito: remontar por baixo de processos que têm arquivo aberto em
   # /tmp seria trocar um problema por outro.
-  if systemctl is-enabled tmp.mount 2>/dev/null | grep -q masked; then
+  # Sem pipe: o is-enabled sai com status 1 justamente quando responde
+  # "masked", e sob pipefail o `| grep` dava falso e o script mascarava de novo.
+  if [ "$(systemctl is-enabled tmp.mount 2>/dev/null || true)" = masked ]; then
     say "tmp.mount já está mascarado; o /tmp é do disco."
   else
     sudo systemctl mask tmp.mount
     say "tmp.mount mascarado. O /tmp passa a ser do disco no próximo boot."
     say "Para reverter: sudo systemctl unmask tmp.mount"
+    say "Conteúdo atual do /tmp continua em RAM até reiniciar."
   fi
-  say "Conteúdo atual do /tmp continua em RAM até reiniciar."
   exit 0
 fi
 

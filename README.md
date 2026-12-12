@@ -73,6 +73,7 @@ Rodam em ordem de nome, e a numeração importa.
 | `00-packages.sh` | o delta de pacotes via pacman |
 | `10-bitwarden-cli.sh` | binário oficial do `bw` em `~/.local/bin`, sem root |
 | `20-age-key.sh` | restaura a identidade age do Bitwarden |
+| `25-linger.sh` | liga o linger do usuário, para as units de usuário (borgmatic, ollama, herdr, timers) subirem no boot sem login |
 | `30-chezmoi.sh` | instala o chezmoi e aplica os dotfiles |
 | `35-shell.sh` | `chsh` para zsh, depois do chezmoi ter entregue o `.zshrc` |
 | `40-claude-plugins.sh` | marketplaces e os 10 plugins do Claude Code |
@@ -85,6 +86,7 @@ Rodam em ordem de nome, e a numeração importa.
 | `51-gaze.sh` | instala o Gaze (reconhecimento facial) no lock do Omarchy e no sudo, pelo instalador oficial |
 | `52-bt-idle-off.sh` | desconecta o fone Bluetooth depois de 20 min sem som (`EZOMAR_BT_IDLE_MIN`), para ele desligar sozinho |
 | `53-ollama.sh` | Ollama local na RX 7600 pelo Vulkan (release oficial no home, sem CUDA) e o `gemma4:e4b` do `en`/`en-prompt`; substituiu o túnel para o kage |
+| `55-tailscale.sh` | liga o Tailscale (pede para apagar o nó antigo antes do `up`), o operador e as rotas do `tailscale serve` em `EZOMAR_TAILSCALE_SERVE` |
 | `56-herdr.sh` | instala o herdr pelo instalador oficial e habilita o unit, se os dotfiles o trouxeram |
 | `58-npm-ai-clis.sh` | `codex`, `gemini` e `grok` via npm, em `~/.npm-global` |
 | `60-cliproxyapi.sh` | instala a API local para as subscriptions de IA, sua config secreta e unit de usuário |
@@ -102,6 +104,7 @@ Rodam em ordem de nome, e a numeração importa.
 | `71-tropa.sh` | instala o `tropa`, helper do skill `tropadobolsonaro` (uma worktree e uma aba do herdr por tarefa, tocadas por agentes que não são Claude), e o elenco e os memes em `~/.config/tropa` sem pisar em edição local |
 | `72-tools-repo.sh` | clona seu repo privado de ferramentas, se `EZOMAR_TOOLS_REPO` estiver definido |
 | `74-meeting-rig.sh` | linka o `mrig` desse repo e roda o setup dele (venv + modelo) |
+| `75-printers.sh` | recria as filas do CUPS listadas em `EZOMAR_PRINTERS` (`nome\|uri`, driver IPP Everywhere) |
 | `76-claude-auth-preflight.sh` | instala o unit que avisa de perfis deslogados antes do herdr subir |
 | `78-pw-keepalive.sh` | daemon que mantém as sessões do 1Password e Bitwarden vivas |
 | `79-worktree-janitor.sh` | timer de 6 em 6 horas que apaga as worktrees já mergeadas e paradas há 72h, e fecha o daemon do Codex que as prende; backup em `~/work/repos/.worktree-graveyard` |
