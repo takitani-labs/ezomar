@@ -65,6 +65,8 @@ INCLUDE=(
   .local/share/opencode       # auth.json e opencode.db (as conversas)
   .config/muse                # auth.json do Muse (o herdr retoma com `muse resume <id>`)
   .local/share/muse           # sessions/ e session-index.db: sem eles o resume não acha nada
+  .local/bin/muse             # o launcher: nenhum módulo instala o Muse, e é ele
+                              # que baixa o muse-bin (469 MB, que fica de fora)
   .config/antigravity         # escopo da credencial do agy; as conversas ficam em .gemini
 
   # --- the fleet must exist before its service is allowed to start ----------
@@ -72,8 +74,11 @@ INCLUDE=(
                               # (inclui session-snapshots/, as cópias horárias)
   .local/state/ezomar         # uuids colhidos do scrollback: o único lugar onde
                               # sobrevive o vínculo pane -> conversa de um agente
-                              # que morreu antes de o índice ser copiado
+                              # que morreu antes de o índice ser copiado (o
+                              # format-day.done sai nas exclusões)
   .local/state/herdr          # small state; caches are harmless to regenerate
+  .local/state/collie         # CREDENCIAL (local-secret) e paired-devices.json:
+                              # sem eles cada aparelho tem de parear de novo
   .config/systemd/user        # herdr.service and its login-selecting drop-in
 
   # --- as APIs locais das subscriptions ------------------------------------
@@ -104,6 +109,22 @@ INCLUDE=(
                               # com a senha de login, então numa máquina com
                               # outra senha ele não abre: a recuperação de
                               # verdade é hachi-secrets-from-pgpass.
+  # A auditoria de 13/12/2026 achou estes só no disco velho. Todos guardam
+  # CREDENCIAL ou chave privada e viajam em claro, como o resto desta seção.
+  .config/gcloud              # credentials.db, access_tokens.db e o ADC; os
+                              # 142 MB de logs/ saem pelo '*/logs'
+  .azure                      # msal_token_cache.json e azureProfile.json
+  .gsutil                     # credstore2, o OAuth do gsutil
+  .config/basecamp            # token.json do CLI do Basecamp
+  .config/miau                # tokens/ (OAuth do e-mail) e config.yaml; o banco
+                              # de 2,1 GB em data/ fica de fora
+  .microsoft                  # usersecrets do .NET: segredo em texto puro
+  .aspnet                     # DataProtection-Keys dos apps .NET em dev
+  .dotnet/corefx/cryptography/x509stores  # certificados do usuário no .NET
+                              # (o HTTPS de dev), com chave privada
+  .pki                        # nssdb: certificados e chaves que o Chrome usa
+  .terraform.d                # hoje só checkpoint_signature; é aqui que o
+                              # `terraform login` grava credentials.tfrc.json
 
   # --- sessões de aplicativo: o que se perde sem barulho ---------------------
   # Nenhuma destas é credencial nem código, e por isso passaram batido: são as
@@ -118,10 +139,17 @@ INCLUDE=(
   .config/google-chrome       # Sessions/ carrega as abas abertas
   .config/hachi               # bancos registrados (também no chezmoi, cifrado)
   .local/share/hachi
+  .local/state/hachi          # session.toml (as conexões da sessão), hachi.db
+                              # e agents.jsonl
 
   # --- estado que ninguém mais reporia --------------------------------------
   .local/share/atuin          # histórico do shell (history.db) e a chave do sync
   .zsh_history                # histórico do zsh anterior ao atuin
+  .psql_history               # histórico do psql; trate como CREDENCIAL, porque
+                              # guarda qualquer senha digitada num ALTER ROLE
+  .config/voxtype             # config.toml do ditado. O 49 recria só o padrão do
+                              # pacote; o que foi ajustado à mão está aqui
+  .config/environment.d       # variáveis da sessão gráfica (Firefox em Wayland)
   .local/share/zoxide         # o ranking de diretórios; recomeçar do zero é lento
   .local/share/remmina        # conexões RDP/VNC salvas
   .config/remmina             # preferências do Remmina
@@ -151,8 +179,23 @@ INCLUDE=(
   .config/dedup-fallback      # chave dos fallbacks do dedup
   .config/dedup-gpu-batch.env # env do batch de GPU do dedup
   .config/tpff                # perfis do tpff
+  .local/share/tpff           # tpff.db, o banco que acompanha os perfis
   .config/gogcli              # client OAuth e config do gog (Gmail, Calendar, Drive)
   .config/imovel-finder       # OAuth do Google e envs do túnel e do atta
+  .local/share/exato-agents   # scripts das lanes de agente, feitos à mão e fora
+                              # de qualquer repositório
+  # Postos à mão em ~/.local/bin: nenhum módulo nem o chezmoi os repõe. Um por
+  # linha, e não a pasta, porque o resto dela é dos módulos e a cópia velha,
+  # restaurada com --force, cairia por cima da que o módulo acabou de instalar.
+  # Binário novo instalado à mão só viaja se ganhar uma linha aqui.
+  .local/bin/kimi             # wrapper que chama o kimi pelo mise
+  .local/bin/vivo-test        # teste da rota da Vivo no UCG
+  .local/bin/gaze-omarchy-local  # variante local do gaze-omarchy (Gaze, em pendencias.md)
+  .local/bin/herdr-core       # binário avulso, sem origem registrada
+  .local/bin/hc               # symlink para o herdr-core
+  .local/bin/crane            # os três abaixo são downloads avulsos de release
+  .local/bin/session-manager-plugin
+  .local/bin/cargo-xwin
   "$MANIFEST_REL"             # manifesto dos repos, gerado abaixo
 )
 
@@ -168,9 +211,59 @@ INCLUDE=(
 #     139 MB; o módulo 73-gyb-mail-backup refaz tudo. O estado do GYB está em ~/.config/gyb.
 #   ~/.config/git/hooks, ~/.config/git/allowed_signers, ~/.local/bin/mic   no
 #     chezmoi.
+#   ~/.local/state/ezomar-format-day   os logs do format-day. A saída dos
+#     módulos pode trazer URL de login e resposta digitada com eco, e este
+#     tarball viaja em claro.
+#   ~/.local/share/mantis-lanes, ~/.nuget, ~/.cargo e afins   grande demais ou
+#     regenerável. A tabela do que se copia do borg ou do disco velho, e do que
+#     se deixa refazer, está em docs/backup.md.
 
 if [ -n "${EZOMAR_BACKUP_ONLY:-}" ]; then
-  read -r -a INCLUDE <<<"$EZOMAR_BACKUP_ONLY"
+  read -r -a ONLY_RAW <<<"$EZOMAR_BACKUP_ONLY"
+  # Forma canônica: sem "./" na frente, sem barra repetida nem final. As
+  # comparações de raiz abaixo (chezmoi, transcripts do agy) são por prefixo
+  # "raiz/"; com "./.ssh" ou ".ssh/" nada casava e o arquivo gerenciado entrava
+  # no tarball. O restore-ai.sh normaliza a mesma variável do mesmo jeito.
+  ONLY_NORM=()
+  for raw in "${ONLY_RAW[@]}"; do
+    p="$raw"
+    case "$p" in /*) die "EZOMAR_BACKUP_ONLY: '$raw' é absoluto; os caminhos são relativos a \$HOME." ;; esac
+    while :; do case "$p" in *//*) p="${p//\/\//\/}" ;; *) break ;; esac; done
+    while :; do case "$p" in ./*) p="${p#./}" ;; *) break ;; esac; done
+    p="${p%/}"
+    # "." e "./" pedem o $HOME inteiro, raiz que nenhum prefixo acima alcança.
+    case "$p" in ''|.) die "EZOMAR_BACKUP_ONLY: '$raw' não aponta para um caminho dentro de \$HOME." ;; esac
+    # Com "." ou ".." no meio (".ssh/.", ".config/./gh") o prefixo também não
+    # casa, e ".ssh/.." ou ".." arquivam o $HOME inteiro ou o pai dele.
+    case "/$p/" in */./*|*/../*) die "EZOMAR_BACKUP_ONLY: '$raw' tem um componente '.' ou '..'; escreva o caminho direto, relativo a \$HOME." ;; esac
+    ONLY_NORM+=("$p")
+  done
+  # A mesma raiz duas vezes, ou uma raiz dentro de outra, ia em dobro para o
+  # tarball, e o restore-ai.sh o recusava: o tar dá o nome repetido como "Not
+  # found in archive". Symlink não conta como raiz que contém outra, porque o
+  # tar arquiva só o link.
+  INCLUDE=()
+  for p in "${ONLY_NORM[@]}"; do
+    for q in "${INCLUDE[@]}"; do
+      if [ "$p" = "$q" ]; then continue 2; fi
+    done
+    for q in "${ONLY_NORM[@]}"; do
+      case "$p" in "$q"/*)
+        if [ -d "$HOME/$q" ] && [ ! -L "$HOME/$q" ]; then
+          # Link no meio do caminho: o tar guarda o link, e só esta entrada
+          # carrega o conteúdo que está atrás dele.
+          mid="${p%/*}"; behind_link=false
+          while [ "$mid" != "$q" ]; do
+            if [ -L "$HOME/$mid" ]; then behind_link=true; break; fi
+            mid="${mid%/*}"
+          done
+          [ "$behind_link" = true ] || continue 2
+        fi
+        ;;
+      esac
+    done
+    INCLUDE+=("$p")
+  done
   say "EZOMAR_BACKUP_ONLY ativo: a lista padrão foi substituída por ${#INCLUDE[@]} caminho(s)."
 fi
 
@@ -237,6 +330,18 @@ EXCLUDE_PATTERNS=(
   '*.sock'
   # 675 MB de providers que o `terraform init` baixa de novo; o tfstate fica.
   '.local/share/terraform-state/*/.terraform'
+  # O banco local do miau: 2,1 GB, grande demais para cá. Está na lista de
+  # cópia do docs/backup.md; daqui vão só o config.yaml e os tokens.
+  '.config/miau/data'
+  # Sockets vivos do collie (hold/sock, walky/sock): o tar não arquiva socket
+  # e reclama de cada um. O '*.sock' acima não pega arquivo chamado só "sock".
+  '.local/state/collie/*/sock'
+  # O checkpoint do format-day descreve a restauração em curso na máquina de
+  # destino; a cópia da máquina antiga só atrapalhava lá (o restore-ai a pula).
+  '.local/state/ezomar/format-day.done'
+  # Os logs do format-day não estão no INCLUDE. A exclusão segura um
+  # EZOMAR_BACKUP_ONLY que alcance a pasta: o motivo está no bloco acima.
+  '.local/state/ezomar-format-day'
 )
 
 # The 10 GB SQLite database is live while the fleet runs, so copying it by
@@ -356,7 +461,42 @@ if [ -d "$HOME/.config/herdr/plugins" ]; then
   done
 fi
 
-for x in "${EXCLUDE_PATTERNS[@]}"; do TAR_ARGS+=(--exclude="$x"); done
+# O agy grava o transcript de cada conversa em brain/<id>/.system_generated/logs,
+# e o '*/logs' genérico levava a pasta junto: no tarball de 12/12/2026 ficou de
+# fora 1 GB, os transcripts das 427 conversas. O tar só aplica um --exclude aos
+# caminhos que vêm DEPOIS dele na linha de comando, então estas pastas são
+# passadas antes do '*/logs'. Só dele: as outras exclusões, as do chezmoi
+# inclusive, vêm antes e continuam valendo dentro delas. Mais abaixo, dentro de
+# .gemini, o '*/logs' as pula, e nada entra duas vezes.
+#
+# Vale para qualquer raiz que contenha as pastas: .gemini inteiro ou um
+# subcaminho dele vindo do EZOMAR_BACKUP_ONLY (.gemini/antigravity-cli). Com o
+# teste preso ao literal .gemini, o subcaminho perdia os transcripts calado.
+AGY_LOGS_EXCLUDE='*/logs'
+AGY_ROOTS=()
+for r in "${EXISTING[@]}"; do
+  case "$r" in .gemini|.gemini/*) AGY_ROOTS+=("$r") ;; esac
+done
+UNFILTERED=()
+if [ ${#AGY_ROOTS[@]} -gt 0 ]; then
+  for entry in "$HOME"/.gemini/antigravity-cli/brain/*/.system_generated/logs; do
+    [ -d "$entry" ] || continue
+    rel="${entry#"$HOME"/}"
+    for r in "${AGY_ROOTS[@]}"; do
+      # O break evita a pasta duas vezes quando duas raízes a contêm.
+      case "$rel" in "$r"|"$r"/*) UNFILTERED+=("$rel"); break ;; esac
+    done
+  done
+fi
+
+LATE_ARGS=()
+for x in "${EXCLUDE_PATTERNS[@]}"; do
+  if [ "$x" = "$AGY_LOGS_EXCLUDE" ]; then
+    LATE_ARGS+=(--exclude="$x")
+  else
+    TAR_ARGS+=(--exclude="$x")
+  fi
+done
 if [ ${#MANAGED_EXCLUDES[@]} -gt 0 ]; then
   while IFS= read -r x; do TAR_ARGS+=(--exclude="$x"); done < <(printf '%s\n' "${MANAGED_EXCLUDES[@]}" | sort)
 fi
@@ -364,6 +504,7 @@ fi
 say "Incluindo (${#EXISTING[@]}): ${EXISTING[*]}"
 [ ${#ABSENT[@]} -gt 0 ] && say "Não existem nesta máquina: ${ABSENT[*]}"
 say "Excluído por já estar no chezmoi: ${#MANAGED_EXCLUDES[@]} caminho(s)"
+[ ${#UNFILTERED[@]} -gt 0 ] && say "Transcripts do agy, a salvo do '*/logs' genérico: ${#UNFILTERED[@]} conversa(s)"
 
 # O manifesto do que entrou vai como primeiro membro, no diretório temporário,
 # para não deixar rastro em $HOME. O restore lê ele com --occurrence=1 e para
@@ -384,10 +525,13 @@ say "Gerando $OUT ..."
 # a sessão do Claude que roda o backup está escrevendo em ~/.claude/projects.
 # Sob pipefail isso abortaria e deixaria um tarball pela metade, então o status
 # é lido à mão: 1 é aviso, acima disso é falha de verdade.
+#
+# A ordem dos argumentos importa: TAR_ARGS (as exclusões, menos o '*/logs'),
+# UNFILTERED, LATE_ARGS (o '*/logs') e só então HOME_EXISTING.
 set +e
-tar --ignore-failed-read "${TAR_ARGS[@]}" -cf - \
+tar --ignore-failed-read -cf - \
   -C "$TMP_DIR" "${STAGED_MEMBERS[@]}" \
-  -C "$HOME" "${HOME_EXISTING[@]}" \
+  -C "$HOME" "${TAR_ARGS[@]}" "${UNFILTERED[@]}" "${LATE_ARGS[@]}" "${HOME_EXISTING[@]}" \
   | zstd -T0 -8 -q -o "$OUT"
 STATUS=("${PIPESTATUS[@]}")
 set -e

@@ -108,6 +108,9 @@ exclude_patterns:
   # de passagem, e o que importa sai de lá para uma pasta de verdade.
   - /home/opik/Games
   - /home/opik/Downloads
+  # ~/backups guarda os tarballs do ezomar (o ezomar-ai nao e encriptado e
+  # nao deve sair da maquina) e sobras de restauracao. Fica fora do borg.
+  - /home/opik/backups
   # Download do Chrome pela metade: inútil para restaurar, e pode ter dezenas
   # de GB, onde quer que o Chrome esteja salvando.
   - '**/*.crdownload'
