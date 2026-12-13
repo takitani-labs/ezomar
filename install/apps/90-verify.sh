@@ -20,6 +20,8 @@ FAIL=0
 ok()   { printf '  \033[32m✓\033[0m %s\n' "$1"; }
 bad()  { printf '  \033[31m✗\033[0m %s\n' "$1"; FAIL=1; }
 skip() { printf '  \033[33m-\033[0m %s\n' "$1"; }
+# Pendência que pede uma ação à mão mas não reprova a máquina.
+warn() { printf '  \033[33m!\033[0m %s\n' "$1"; }
 
 echo "[ezomar][verify] Ferramentas"
 for t in zsh node atuin bw chezmoi claude git jq uv; do
@@ -41,7 +43,7 @@ if grep -q "^Host " "$HOME/.ssh/config" 2>/dev/null; then
 else
   bad ".ssh/config ausente ou não decriptado"
 fi
-for f in writing-style.md english-coaching.md context-hygiene.md; do
+for f in writing-style.md english-coaching.md context-hygiene.md worktrees-on-disk.md; do
   [ -f "$HOME/.claude/$f" ] && ok "$f" || bad "$f ausente (CLAUDE.md faz @-include dele)"
 done
 
@@ -189,6 +191,43 @@ elif [ -e /dev/watchdog ]; then
   [ -n "$RT" ] && [ "$RT" != "0" ] && ok "watchdog de hardware armado ($RT)" || bad "watchdog de hardware desarmado"
 else
   skip "sem /dev/watchdog nesta máquina"
+fi
+
+echo "[ezomar][verify] Backup"
+# O format-day trava os serviços de backup com um drop-in de condição falsa e o
+# apaga na etapa release-backups. Se a execução parar antes e ninguém a
+# retomar, o drop-in fica: o serviço é pulado a cada disparo, o que não conta
+# como falha, e nada mais avisa que a máquina está sem backup.
+HOLDS="$(compgen -G "$HOME/.config/systemd/user.control/*.d/ezomar-format-day-hold.conf" || true)"
+if [ -z "$HOLDS" ]; then
+  ok "sem trava do format-day nos backups"
+else
+  while IFS= read -r hold; do
+    bad "trava do format-day ainda em $hold: o backup não roda"
+  done <<<"$HOLDS"
+  warn "termine o format-day, ou libere à mão: rm $HOME/.config/systemd/user.control/*.d/ezomar-format-day-hold.conf && systemctl --user daemon-reload"
+fi
+# O módulo 91 liga o timer com ou sem o mount do ZEUS. Ele só fica desligado em
+# dois casos, e nos dois o 91 termina sem erro: timer mascarado, ou o
+# `enable --now` falhou. Então é aqui que um backup diário desligado aparece.
+BORG_CFG="$HOME/.config/borgmatic/config.yaml"
+ZEUS_BACKUP=/mnt/zeus-backup
+if [ -f "$BORG_CFG" ]; then
+  systemctl --user is-enabled --quiet ezomar-borgmatic.timer 2>/dev/null \
+    && ok "ezomar-borgmatic.timer habilitado" \
+    || bad "ezomar-borgmatic.timer não está habilitado: sem backup diário (rode install/apps/91-borg-backup.sh: ele liga o timer, ou mostra o unmask se estiver mascarado)"
+  # Só aviso: o Hetzner não depende do NAS e roda sem o mount. Linha comentada
+  # no config não conta.
+  if grep -qE "^[^#]*$ZEUS_BACKUP(/|[[:space:]]|\$)" "$BORG_CFG"; then
+    if mountpoint -q "$ZEUS_BACKUP" 2>/dev/null; then
+      ok "$ZEUS_BACKUP montado"
+    else
+      warn "$ZEUS_BACKUP não está montado: o repositório do ZEUS falha até rodar, uma vez, com root:"
+      warn "  secret-tool lookup server ${ZEUS_HOST:-192.168.1.3} protocol smb user ${ZEUS_USER:-admin} service zeus-mount | sudo bash $SCRIPT_DIR/../templates/borg-backup/setup-zeus-cifs.sh"
+    fi
+  fi
+else
+  skip "sem $BORG_CFG: backup diário não conferido (módulo 91)"
 fi
 
 echo

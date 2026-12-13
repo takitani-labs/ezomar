@@ -114,7 +114,16 @@ RESTORE_PATHS=()
 # aqui não vale nada; o que vale é o arquivo ter aparecido.
 zstd -dc "$TARBALL" 2>/dev/null | tar -C "$TMP_DIR" -x --occurrence=1 -f - "$PATHS_MEMBER" 2>/dev/null || true
 if [ -s "$TMP_DIR/$PATHS_MEMBER" ]; then
-  mapfile -t RESTORE_PATHS <"$TMP_DIR/$PATHS_MEMBER"
+  mapfile -t MANIFEST_PATHS <"$TMP_DIR/$PATHS_MEMBER"
+  # Um backup-ai.sh anterior gravava a mesma raiz duas vezes (".ssh .ssh"). O
+  # tar dá o segundo nome igual como "Not found in archive", e a medição do
+  # payload morria com um tarball que está inteiro.
+  for p in "${MANIFEST_PATHS[@]}"; do
+    for q in "${RESTORE_PATHS[@]}"; do
+      if [ "$p" = "$q" ]; then continue 2; fi
+    done
+    RESTORE_PATHS+=("$p")
+  done
   say "Manifesto embutido: ${#RESTORE_PATHS[@]} caminho(s)."
 else
   say "Tarball sem $PATHS_MEMBER (formato ezarch); listando o conteúdo, o que demora."
@@ -130,7 +139,22 @@ fi
 [ ${#RESTORE_PATHS[@]} -gt 0 ] || die "não há nada reconhecível para restaurar neste tarball."
 
 if [ -n "${EZOMAR_BACKUP_ONLY:-}" ]; then
-  read -r -a ONLY <<<"$EZOMAR_BACKUP_ONLY"
+  read -r -a ONLY_RAW <<<"$EZOMAR_BACKUP_ONLY"
+  # Mesma forma canônica do backup-ai.sh (sem "./" na frente, sem barra repetida
+  # nem final): o manifesto vem gravado assim, e "./.ssh" não casava com ".ssh".
+  ONLY=()
+  for raw in "${ONLY_RAW[@]}"; do
+    o="$raw"
+    case "$o" in /*) die "EZOMAR_BACKUP_ONLY: '$raw' é absoluto; os caminhos são relativos a \$HOME." ;; esac
+    while :; do case "$o" in *//*) o="${o//\/\//\/}" ;; *) break ;; esac; done
+    while :; do case "$o" in ./*) o="${o#./}" ;; *) break ;; esac; done
+    o="${o%/}"
+    case "$o" in ''|.) die "EZOMAR_BACKUP_ONLY: '$raw' não aponta para um caminho dentro de \$HOME." ;; esac
+    # Com "." ou ".." no meio (".ssh/.", ".config/./gh") nada casa com o
+    # manifesto; o backup-ai.sh recusa as mesmas entradas.
+    case "/$o/" in */./*|*/../*) die "EZOMAR_BACKUP_ONLY: '$raw' tem um componente '.' ou '..'; escreva o caminho direto, relativo a \$HOME." ;; esac
+    ONLY+=("$o")
+  done
   FILTERED=()
   for p in "${RESTORE_PATHS[@]}"; do
     for o in "${ONLY[@]}"; do
@@ -159,7 +183,12 @@ while IFS= read -r absolute; do
     esac
   done
 done <"$MANAGED_FILE"
+# Folhas que ficam no tarball. O checkpoint do format-day é sempre uma delas:
+# ele descreve a restauração em curso NESTA máquina, e a cópia da máquina antiga
+# apagava as etapas já concluídas, fazendo um rerun recomeçar do zero.
+SKIP_PATHS=(.local/state/ezomar/format-day.done)
 if [ "${EZOMAR_DEFER_HERDR_SESSION:-false}" = "true" ]; then
+  SKIP_PATHS+=(.config/herdr/session.json)
   say "session.json do herdr ficará no tarball até a etapa final."
 fi
 say "Caminhos gerenciados pelo chezmoi preservados: $PRESERVED."
@@ -246,15 +275,14 @@ for root in "${RESTORE_PATHS[@]}"; do
       ;;
     esac
   done
-  if [ "${EZOMAR_DEFER_HERDR_SESSION:-false}" = "true" ]; then
-    deferred_session=".config/herdr/session.json"
-    case "$deferred_session" in "$root"|"$root"/*)
-      transfer_path="$deferred_session"
+  for skipped in "${SKIP_PATHS[@]}"; do
+    case "$skipped" in "$root"|"$root"/*)
+      transfer_path="$skipped"
       [ "$parent" = "." ] || transfer_path="${transfer_path#"$parent"/}"
       ROOT_EXCLUDES+=(--exclude="/$transfer_path")
       ;;
     esac
-  fi
+  done
   rsync "${ROOT_RSYNC_ARGS[@]}" "${ROOT_EXCLUDES[@]}" "$PAYLOAD/$root" "$dest_parent/"
 done
 

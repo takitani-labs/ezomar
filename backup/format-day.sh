@@ -15,12 +15,125 @@ STATE="${EZOMAR_FORMAT_STATE:-$HOME/.local/state/ezomar/format-day.done}"
 AI_BACKUP="${EZOMAR_AI_BACKUP:-${1:-}}"
 WIP_BACKUP="${EZOMAR_WIP_BACKUP:-${2:-}}"
 HERDR_GUARD="$HOME/.config/systemd/user.control/herdr.service"
-export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$PATH"
+# Serviços que mandam o home para fora da máquina; a trava está em guard_backups.
+BACKUP_HOLD_UNITS=(ezomar-borgmatic.service mail-backup.service)
+BACKUP_HOLD_NAME=ezomar-format-day-hold.conf
+# Só vira true quando o guard_backups conferiu a trava no systemd de usuário.
+BACKUP_HOLD_VERIFIED=false
+# O assert_no_foreign_guard desliga: ele já diz como liberar, e melhor.
+HOLD_REMINDER=true
+LOG_FILE=""
+LOG_TEE_PID=""
+RUN_DONE=()
+FINISHED=false
+# Os shims do mise entram por último: servem para os módulos acharem pelo nome o
+# gh que o 59 acabou de instalar (o 72 chama `gh auth status`), sem passar na
+# frente do dotnet e do uv do sistema.
+export PATH="$HOME/.local/bin:$HOME/.npm-global/bin:$PATH:$HOME/.local/share/mise/shims"
 
 say() { echo "[ezomar][format-day] $*"; }
 die() { echo "[ezomar][format-day] $*" >&2; exit 1; }
 [ -n "$AI_BACKUP" ] && [ -f "$AI_BACKUP" ] || die "defina EZOMAR_AI_BACKUP com o tarball copiado para fora da máquina antiga."
 [ -n "$WIP_BACKUP" ] && [ -f "$WIP_BACKUP" ] || die "defina EZOMAR_WIP_BACKUP com o tarball de WIP."
+
+backup_hold() { printf '%s/%s.d/%s' "$(dirname "$HERDR_GUARD")" "$1" "$BACKUP_HOLD_NAME"; }
+
+# O checkpoint desta execução vive em RUN_DONE e o arquivo é só a cópia durável.
+# O restore-ai --force repõe ~/.local/state/ezomar a partir do tarball, e o
+# format-day.done da máquina antiga apagava as etapas já feitas: um rerun
+# recomeçava do `credentials`. Regravar as linhas que faltam conserta isso sem
+# duplicar nenhuma.
+save_checkpoint() {
+  local id
+  [ "${#RUN_DONE[@]}" -gt 0 ] || return 0
+  mkdir -p "$(dirname "$STATE")"
+  for id in "${RUN_DONE[@]}"; do
+    grep -Fxq "$RUN_ID:$id" "$STATE" 2>/dev/null || printf '%s:%s\n' "$RUN_ID" "$id" >>"$STATE"
+  done
+}
+
+# Tudo o que este roteiro e os filhos imprimem vai também para um arquivo: no
+# primeiro uso real o único registro era o scrollback do terminal. O diretório
+# fica fora dos caminhos que o restore-ai repõe, e fora do tarball, porque a
+# saída dos módulos pode trazer URL de login.
+#   EZOMAR_FORMAT_LOG=false   desliga
+#   EZOMAR_FORMAT_LOG=pipe    força o modo tee mesmo num terminal
+#   EZOMAR_FORMAT_LOG_DIR     troca o diretório
+#
+# Num terminal o roteiro se reexecuta dentro do `script`: os filhos continuam
+# vendo um tty, então read -p, [y/N], senha do sudo e `gum confirm` funcionam
+# como sempre e o prompt sai na hora. O log é o que a tela mostrou: senha
+# digitada sem eco não entra, resposta digitada com eco entra. Com tee num
+# terminal o gum não desenha a pergunta (medido no gum 2.0.2) e o módulo parece
+# travado, por isso o tee fica para quando não há terminal, onde ninguém
+# pergunta nada. Lá ele é cru, sem filtro por linha, e com -i para um Ctrl-C
+# não matá-lo antes das últimas linhas.
+start_log() {
+  local dir="${EZOMAR_FORMAT_LOG_DIR:-$HOME/.local/state/ezomar-format-day}" file
+  local mode="${EZOMAR_FORMAT_LOG:-true}"
+  if [ -n "${EZOMAR_FORMAT_LOG_ACTIVE:-}" ]; then
+    # Já estamos dentro do `script` aberto logo abaixo.
+    LOG_FILE="$EZOMAR_FORMAT_LOG_ACTIVE"
+    unset EZOMAR_FORMAT_LOG_ACTIVE
+  else
+    if [ "$mode" = false ]; then
+      say "Sem log em arquivo, por EZOMAR_FORMAT_LOG=false."
+      return 0
+    fi
+    file="$dir/format-day-$(date +%Y%m%d-%H%M%S).log"
+    if ! { { [ -d "$dir" ] || { mkdir -p "$dir" && chmod 700 "$dir"; }; } && (umask 077; : >>"$file"); } 2>/dev/null; then
+      say "Aviso: não consegui criar $file; seguindo sem log em arquivo." >&2
+      return 0
+    fi
+    if [ "$mode" != pipe ] && [ -t 0 ] && [ -t 1 ] && [ -t 2 ] && command -v script >/dev/null 2>&1; then
+      # O script roda o comando com $SHELL -c, daí o %q.
+      EZOMAR_FORMAT_LOG_ACTIVE="$file" exec script -qefa \
+        -c "$(printf '%q ' bash "$SCRIPT_DIR/${BASH_SOURCE[0]##*/}" "$@")" "$file"
+    fi
+    LOG_FILE="$file"
+    exec > >(tee -ia "$LOG_FILE") 2>&1
+    LOG_TEE_PID=$!
+  fi
+  say "Log desta execução: $LOG_FILE (EZOMAR_FORMAT_LOG=false desliga)."
+  say "Início: $(date '+%F %T %z')."
+}
+
+on_exit() {
+  local status=$? unit outcome
+  # Cobre a morte no meio do restore-ai, depois de o arquivo já ter sido trocado.
+  save_checkpoint || true
+  outcome="status $status"
+  # Morto por sinal (Ctrl-C), o bash chega aqui com o $? do último comando que
+  # terminou, quase sempre 0, e o log diria que deu certo.
+  [ "$FINISHED" = true ] || [ "$status" -ne 0 ] || outcome="interrompido por sinal"
+  if [ "$outcome" != "status 0" ] && [ "$HOLD_REMINDER" = true ]; then
+    for unit in "${BACKUP_HOLD_UNITS[@]}"; do
+      [ -e "$(backup_hold "$unit")" ] || continue
+      if [ "$BACKUP_HOLD_VERIFIED" = true ]; then
+        say "Os backups seguem travados (${BACKUP_HOLD_UNITS[*]}) até um format-day passar da etapa release-backups, logo depois de o herdr subir." >&2 || true
+      else
+        # Arquivo no disco não é trava valendo: sem a conferência não se afirma.
+        say "Há trava de backup no disco, mas esta execução não a conferiu no systemd de usuário: os backups podem estar rodando ou não." >&2 || true
+        say "Um format-day que passe da etapa release-backups a remove." >&2 || true
+      fi
+      say "Para liberar à mão: rm $(backup_hold '*') && systemctl --user daemon-reload" >&2 || true
+      break
+    done
+  fi
+  [ -n "$LOG_FILE" ] || return 0
+  say "Fim: $(date '+%F %T %z'), $outcome. Log: $LOG_FILE" || true
+  [ -n "$LOG_TEE_PID" ] || return 0
+  # Sem fechar o pipe e esperar o tee, as últimas linhas saem depois do prompt
+  # do shell. A espera tem teto porque um daemon filho que herdou o pipe
+  # seguraria o tee aberto para sempre.
+  exec >&- 2>&-
+  for _ in $(seq 1 50); do
+    kill -0 "$LOG_TEE_PID" 2>/dev/null || break
+    sleep 0.1
+  done
+}
+trap on_exit EXIT
+start_log "$@"
 
 backup_identity() {
   local backup="$1" digest
@@ -36,8 +149,75 @@ backup_identity() {
 # Scope every checkpoint to the two input artifacts. A corrected tarball must
 # replay earlier restore steps even when an old state file says their names ran.
 RUN_ID="$(printf '%s\n%s\n' "$(backup_identity "$AI_BACKUP")" "$(backup_identity "$WIP_BACKUP")" | sha256sum | cut -d' ' -f1)"
-done_before() { [ -f "$STATE" ] && grep -Fxq "$RUN_ID:$1" "$STATE"; }
-mark_done() { mkdir -p "$(dirname "$STATE")"; grep -Fxq "$RUN_ID:$1" "$STATE" 2>/dev/null || printf '%s:%s\n' "$RUN_ID" "$1" >>"$STATE"; }
+say "Execução ${RUN_ID:0:8}: $AI_BACKUP + $WIP_BACKUP"
+if [ -f "$STATE" ]; then
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in "$RUN_ID":?*) RUN_DONE+=("${line#"$RUN_ID":}") ;; esac
+  done <"$STATE"
+fi
+done_before() {
+  local id
+  for id in "${RUN_DONE[@]}"; do
+    [ "$id" != "$1" ] || return 0
+  done
+  return 1
+}
+mark_done() {
+  done_before "$1" || RUN_DONE+=("$1")
+  save_checkpoint
+}
+
+# O RUN_ID sai do caminho e do conteúdo dos tarballs. Os mesmos tarballs em outro
+# caminho (o NAS montado noutro ponto) dão um id novo, e o roteiro refaria o dia
+# inteiro por cima de um home já restaurado e em uso: derruba o herdr.service e
+# roda o restore-ai --force. O sinal de home em uso é outra execução ter chegado
+# ao start-herdr; o que vem depois dele (backups, ZEUS) não restaura nada.
+#
+# Quem decide é a posição no checkpoint, não "este id já tem etapa feita": um id
+# largado no meio e depois ultrapassado por outro que terminou o dia também
+# refaria tudo, e esse comando continua no histórico do shell. Pergunta quando o
+# start-herdr de outro id vem depois da última linha deste, ou este não tem
+# linha. Um replay já confirmado grava as linhas dele depois daquele
+# start-herdr, então retoma sem pergunta nova.
+#
+# A posição sozinha não vê o replay confirmado, largado no meio e liberado à
+# mão: as linhas dele ficam depois daquele start-herdr para sempre. Aí quem diz
+# é o disco. Replay em curso tem a máscara do herdr (o guard_herdr vem antes de
+# qualquer etapa, e o step_start_herdr a recoloca quando falha); sem ela o home
+# voltou ao uso e a pergunta volta.
+confirm_replay() {
+  local prior answer="" why="a outra terminou o dia depois dela"
+  done_before start-herdr && return 0
+  [ -f "$STATE" ] || return 0
+  prior="$(awk -F: -v id="$RUN_ID" '
+    $1 == id { last = NR; next }
+    $2 == "start-herdr" { at[$1] = NR }
+    END { for (other in at) if (at[other] > last) print substr(other, 1, 8) }' "$STATE" | sort -u | xargs)"
+  if [ -z "$prior" ] && [ ! -L "$HERDR_GUARD" ]; then
+    prior="$(awk -F: -v id="$RUN_ID" '$1 != id && $2 == "start-herdr" { print substr($1, 1, 8) }' "$STATE" | sort -u | xargs)"
+    why="a trava do herdr dela já saiu do disco"
+  fi
+  [ -n "$prior" ] || return 0
+  say "Este home já passou por um format-day completo (execução $prior, em $STATE)."
+  if [ "${#RUN_DONE[@]}" -eq 0 ]; then
+    say "Os tarballs de agora formam uma execução nova (${RUN_ID:0:8}). O id muda com o caminho:"
+    say "se a ideia era retomar aquela execução, chame de novo com os mesmos caminhos de antes."
+    say "Seguir aqui refaz o dia inteiro neste home: derruba o herdr.service, trava"
+  else
+    say "A execução destes tarballs (${RUN_ID:0:8}) parou antes de o herdr subir, e $why."
+    say "Seguir aqui retoma a execução antiga neste home: derruba o herdr.service, trava"
+  fi
+  say "os backups e roda o restore-ai --force por cima do que está em uso."
+  if [ "${EZOMAR_ALLOW_FORMAT_REPLAY:-}" = true ]; then
+    say "Seguindo, por EZOMAR_ALLOW_FORMAT_REPLAY."
+    return 0
+  fi
+  [ -t 0 ] \
+    || die "recusando refazer o format-day sem confirmação; nada foi tocado. Num terminal ele pergunta; sem terminal, EZOMAR_ALLOW_FORMAT_REPLAY=true assume a decisão."
+  read -r -p "[ezomar][format-day] Para refazer tudo mesmo assim, digite REFAZER: " answer || true
+  [ "$answer" = REFAZER ] || die "sem confirmação; nada foi tocado."
+  say "Refazendo o format-day neste home, por decisão humana."
+}
 
 run_step() {
   local id="$1" label="$2" fn="$3"
@@ -45,7 +225,7 @@ run_step() {
     say "Já concluído: $label"
     return 0
   fi
-  say "Etapa: $label"
+  say "Etapa: $label ($(date +%T))"
   "$fn"
   mark_done "$id"
 }
@@ -130,6 +310,129 @@ guard_herdr() {
   say "herdr.service está parado e mascarado persistentemente até session.json ser conferido."
 }
 
+# O tarball traz .config/systemd/user com os timers já habilitados
+# (timers.target.wants), e eles têm Persistent=true: no primeiro format real o
+# ezomar-borgmatic disparou no meio da restauração e mandou para o repositório
+# offsite um home pela metade. O mail-backup.timer volta ligado do mesmo jeito.
+#
+# A trava mora em user.control pelo mesmo motivo da do herdr: nem o tarball nem
+# o chezmoi escrevem ali, e ela sobrevive a reboot. Mas não é máscara. Os
+# módulos 73 e 91 ligam os timers no meio da restauração: com máscara, o
+# `enable --now mail-backup.timer` do 73 falha sob set -e e derruba a etapa, e
+# o timer do borgmatic termina o dia desligado. Um drop-in com condição falsa
+# deixa os timers com a vida normal e só faz o serviço ser pulado. A condição
+# aponta para o próprio arquivo: a trava vale exatamente enquanto ele existir.
+#
+# Retorno: 0 travado e conferido; 1 ativo, ou carregado sem a trava; 2 o systemd
+# de usuário não respondeu. O 2 não é "unidade que não existe": essa responde,
+# com LoadState=not-found. Sem resposta não dá para afirmar nada, e antes isto
+# passava por travado.
+backup_held() {
+  local unit="$1" props
+  props="$(systemctl --user show -p LoadState -p ActiveState -p DropInPaths "$unit" 2>/dev/null)" || return 2
+  case "$props" in *LoadState=*) ;; *) return 2 ;; esac
+  case "$props" in
+    *ActiveState=activ*|*ActiveState=reloading*|*ActiveState=deactivating*) return 1 ;;
+  esac
+  # Unidade que ainda não existe não tem o que conferir: o drop-in já está no
+  # disco e é lido junto quando o chezmoi ou o tarball a trouxerem.
+  case "$props" in *LoadState=loaded*) ;; *) return 0 ;; esac
+  case "$props" in *"$(backup_hold "$unit")"*) return 0 ;; esac
+  return 1
+}
+
+guard_backups() {
+  local unit hold rc
+  # Antes de escrever qualquer coisa. Com o gerenciador fora de alcance (shell
+  # sem XDG_RUNTIME_DIR nem DBUS_SESSION_BUS_ADDRESS) a trava ficaria só no
+  # disco, e quem já tem o serviço carregado dispararia o backup do mesmo jeito.
+  systemctl --user show -p Version >/dev/null 2>&1 \
+    || die "o systemd de usuário não responde (systemctl --user), então não dá para travar os backups nem conferir a trava. Rode o format-day num terminal da sessão ou num login ssh."
+  for unit in "${BACKUP_HOLD_UNITS[@]}"; do
+    hold="$(backup_hold "$unit")"
+    mkdir -p "$(dirname "$hold")"
+    printf '%s\n' \
+      "# Trava do format-day (ezomar): sem backup de um home restaurado pela metade." \
+      "# O format-day apaga este arquivo na etapa release-backups, logo depois de o herdr subir." \
+      "[Unit]" \
+      "ConditionPathExists=!$hold" >"$hold"
+  done
+  systemctl --user daemon-reload >/dev/null 2>&1 \
+    || die "systemctl --user daemon-reload falhou: o systemd de usuário não leu a trava dos backups."
+  for unit in "${BACKUP_HOLD_UNITS[@]}"; do
+    # Um backup já em curso (rerun depois de um login) está lendo o home pela metade.
+    systemctl --user stop "$unit" >/dev/null 2>&1 || true
+    rc=0
+    backup_held "$unit" || rc=$?
+    case "$rc" in
+      0) ;;
+      2) die "não consegui conferir a trava de $unit (systemctl --user show falhou); recusando restaurar sem saber se o backup está travado." ;;
+      *) die "$unit continua ativo ou sem a trava $(backup_hold "$unit"); recusando restaurar com backup rodando." ;;
+    esac
+  done
+  BACKUP_HOLD_VERIFIED=true
+  say "Backups travados até o herdr subir: ${BACKUP_HOLD_UNITS[*]}."
+}
+
+step_release_backups() {
+  local unit hold found=false
+  for unit in "${BACKUP_HOLD_UNITS[@]}"; do
+    hold="$(backup_hold "$unit")"
+    [ ! -e "$hold" ] || found=true
+    rm -f -- "$hold"
+    rmdir -- "$(dirname "$hold")" 2>/dev/null || true
+  done
+  # A condição olha o arquivo na hora do disparo: sem ele a trava já não vale,
+  # com ou sem reload.
+  systemctl --user daemon-reload >/dev/null 2>&1 || true
+  if [ "$found" = true ]; then
+    say "Backups liberados: ${BACKUP_HOLD_UNITS[*]}. Disparo pulado durante a trava não é reposto;"
+    say "para não esperar o timer: systemctl --user start ezomar-borgmatic.service"
+  else
+    # Checkpoint anterior à trava, ou trava já tirada à mão.
+    say "Nenhuma trava de backup para liberar."
+  fi
+  # Nenhuma etapa cria o /mnt/zeus-backup: o 89 monta /mnt/zeus/<share>, que é
+  # outro ponto de montagem. Só avisa, porque o Hetzner roda sem ele.
+  if grep -qsE '^[^#]*/mnt/zeus-backup(/|[[:space:]]|$)' "$HOME/.config/borgmatic/config.yaml" \
+     && ! mountpoint -q /mnt/zeus-backup 2>/dev/null; then
+    say "Aviso: /mnt/zeus-backup não está montado; o repositório do ZEUS falha toda noite até rodar (docs/backup.md):"
+    say "  secret-tool lookup server ${ZEUS_HOST:-192.168.1.3} protocol smb user ${ZEUS_USER:-admin} service zeus-mount \\"
+    say "    | sudo bash $REPO_DIR/install/templates/borg-backup/setup-zeus-cifs.sh"
+  fi
+}
+
+# Este id já subiu o herdr e pularia as travas e as etapas que as tiram. Trava no
+# disco aqui é de outra execução (um replay confirmado que morreu no meio):
+# dar o dia por concluído deixaria os backups pulados sem aviso e o herdr parado
+# e mascarado depois de um "Restauração concluída". Para alto, sem liberar por
+# conta própria, porque a outra execução pode ter deixado o home pela metade.
+# A trava de backup só é estranha depois do release-backups deste id: antes
+# disso ela pode ser a dele mesmo, e a etapa a tira.
+assert_no_foreign_guard() {
+  local unit holds=() masked=false
+  if done_before release-backups; then
+    for unit in "${BACKUP_HOLD_UNITS[@]}"; do
+      [ ! -e "$(backup_hold "$unit")" ] || holds+=("$(backup_hold "$unit")")
+    done
+  fi
+  [ ! -L "$HERDR_GUARD" ] || masked=true
+  [ "${#holds[@]}" -gt 0 ] || [ "$masked" = true ] || return 0
+  # O lembrete do on_exit manda esperar um release-backups que este id já pulou.
+  [ "${#holds[@]}" -eq 0 ] || HOLD_REMINDER=false
+  say "Esta execução (${RUN_ID:0:8}) já subiu o herdr, mas outra execução do format-day deixou o home travado e não terminou:" >&2
+  [ "${#holds[@]}" -eq 0 ] || say "  backup travado, o serviço é pulado a cada disparo: ${holds[*]}" >&2
+  [ "$masked" = false ] || say "  herdr.service parado e mascarado: $HERDR_GUARD" >&2
+  say "O caminho normal é terminar aquela execução: o format-day com os caminhos de tarball dela." >&2
+  say "Se ela foi abandonada, libere à mão:" >&2
+  [ "${#holds[@]}" -eq 0 ] || say "  rm ${holds[*]} && systemctl --user daemon-reload" >&2
+  if [ "$masked" = true ]; then
+    say "  rm $HERDR_GUARD && systemctl --user daemon-reload && systemctl --user enable --now herdr.service" >&2
+    say "  (antes de subir o herdr, confira $HOME/.config/herdr/session.json: uma restauração pela metade pode tê-lo trocado ou tirado do lugar)" >&2
+  fi
+  die "recusando dar o dia por concluído com trava de outra execução no disco."
+}
+
 step_credentials() {
   local key has_private=false
   ensure_chezmoi
@@ -170,6 +473,14 @@ step_bw_login() {
 step_login_tools() {
   # Applying chezmoi provides the ops shell helper; module 58 provides codex.
   EZOMAR_INSTALL_ONLY='35-shell.sh 58-npm-ai-clis.sh' bash "$REPO_DIR/install.sh"
+  # O 59 adiantado traz o gh antes do primeiro clone privado (o 50, no
+  # install-rest): o .gitconfig do chezmoi já manda o git para https com o shim
+  # do gh como credential helper. Fica fora da lista acima porque lá qualquer
+  # falha derruba a etapa sem saída, e o `mise install` falha por coisa pequena
+  # (um download, a API do GitHub limitando). O install-rest roda o 59 de novo
+  # e é lá que uma falha aparece na lista para o humano decidir.
+  bash "$REPO_DIR/install/apps/59-mise-tools.sh" \
+    || say "Aviso: o 59-mise-tools falhou nesta passada; o install-rest tenta de novo. Sem o gh, clone privado falha até lá." >&2
 }
 
 step_op_login() {
@@ -263,7 +574,12 @@ step_chezmoi() {
 step_remaining_install() {
   local failed_file failed="" answer=""
   failed_file="$(mktemp)"
-  if EZOMAR_FAILED_MODULES_FILE="$failed_file" \
+  # O gh já existe aqui, mas o token dele mora no chaveiro, que só volta no
+  # restore-ai e depois de entrar de novo na sessão. Sem token o git pedia
+  # "Username for 'https://github.com'" no terminal e o dia parava no clone do
+  # 50. Sem prompt o clone falha na hora e o módulo entra na lista abaixo.
+  if GIT_TERMINAL_PROMPT=0 \
+     EZOMAR_FAILED_MODULES_FILE="$failed_file" \
      EZOMAR_INSTALL_SKIP='10-bitwarden-cli.sh 20-age-key.sh 30-chezmoi.sh 35-shell.sh 58-npm-ai-clis.sh 90-verify.sh' \
      bash "$REPO_DIR/install.sh"; then
     rm -f "$failed_file"
@@ -338,9 +654,15 @@ step_gyb() {
 # morreu: aí não existe clone possível, o preformat já avisou antes do format, e
 # a decisão de perder aquela história é do humano, não do script.
 step_restore_repos() {
-  if bash "$SCRIPT_DIR/restore-repos.sh"; then
-    return 0
-  fi
+  local status=0
+  bash "$SCRIPT_DIR/restore-repos.sh" || status=$?
+  [ "$status" -ne 0 ] || return 0
+  # Status de 128 para cima é o restore-repos morto por sinal (Ctrl-C dá 130,
+  # kill 143) ou abortado no meio, não uma lista de remotes mortos que alguém
+  # revisou. A variável abaixo não cobre isso: seguir marcaria a etapa como
+  # concluída com quase nenhum repo no disco, e nenhum rerun reclonaria.
+  [ "$status" -lt 128 ] \
+    || die "restore-repos foi interrompido (status $status), não terminou com falhas de clone; EZOMAR_ALLOW_REPO_FAILURES não vale aqui. Rode o format-day de novo."
   [ "${EZOMAR_ALLOW_REPO_FAILURES:-}" = true ] \
     || die "reclone falhou. Revise a lista acima; EZOMAR_ALLOW_REPO_FAILURES=true segue assumindo a perda."
   say "Seguindo com repos faltando, por EZOMAR_ALLOW_REPO_FAILURES."
@@ -440,7 +762,17 @@ step_start_herdr() {
   die "herdr.service não permaneceu ativo com a sessão default rodando."
 }
 
-if ! done_before start-herdr; then guard_herdr; fi
+confirm_replay
+# Com o herdr de pé não sobra etapa de restauração, e um rerun (ou um checkpoint
+# anterior à trava dos backups) não tem por que parar um backup em curso. A
+# trava dos backups vem antes da do herdr: se ela não puder ser conferida o
+# roteiro para aqui, sem deixar o herdr mascarado no disco.
+if ! done_before start-herdr; then
+  if ! done_before release-backups; then guard_backups; fi
+  guard_herdr
+else
+  assert_no_foreign_guard
+fi
 run_step credentials "restaurar .ssh/.gnupg" step_credentials
 run_step install-bootstrap "instalar base e clientes dos cofres" step_install_bootstrap
 run_step login-bw "entrar no 1Password (ou no Bitwarden, de reserva)" step_bw_login
@@ -458,8 +790,15 @@ run_step restore-wip "reaplicar commits, stash, patches e não rastreados" step_
 run_step profiles "reconstruir sessionId → perfil com o módulo 66" step_profiles
 run_step session "colocar e validar session.json" step_session
 run_step start-herdr "iniciar herdr somente depois do índice" step_start_herdr
+# Com o herdr de pé o home está inteiro, e é aqui que a trava sai. Antes do
+# zeus-mount de propósito: ele monta /mnt/zeus/<share>, não o /mnt/zeus-backup
+# do borgmatic, e costuma parar na primeira passada (a senha do NAS só aparece
+# depois de entrar de novo na sessão). Com a trava depois dele, os backups
+# ficavam pulados sem aviso numa máquina que já parecia restaurada.
+run_step release-backups "liberar os backups travados durante a restauração" step_release_backups
 # Por último de propósito: sem a senha do NAS a etapa para, e ela não pode
-# segurar a frota, que não depende do ZEUS.
+# segurar a frota nem os backups, que não dependem dos shares do ZEUS.
 run_step zeus-mount "montar os shares do ZEUS com o chaveiro restaurado" step_zeus_mount
 
 say "Restauração concluída. O checkpoint idempotente ficou em $STATE."
+FINISHED=true
