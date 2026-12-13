@@ -1,5 +1,5 @@
 [Unit]
-Description=Avisa quando o /tmp estiver enchendo
+Description=Avisa de disco enchendo e de worktree git em /tmp
 
 [Service]
 Type=oneshot

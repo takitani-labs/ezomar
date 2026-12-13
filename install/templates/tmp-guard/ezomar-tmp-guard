@@ -44,8 +44,13 @@ set -uo pipefail
 # Daí a forma: gatilho barato em toda execução, diagnóstico caro só quando
 # dispara.
 #
+# Segundo aviso, independente do disco: worktree git dentro de /tmp, enquanto
+# ainda dá para mover (o motivo está em check_tmp_worktrees, mais abaixo).
+#
 # Botões:
-#   EZOMAR_DISK_WARN   porcentagem que dispara o aviso (padrão 85)
+#   EZOMAR_DISK_WARN           porcentagem que dispara o aviso (padrão 85)
+#   EZOMAR_TMP_WORKTREE_WARN   "off" desliga o aviso de worktree em /tmp
+#                              (padrão on; no máximo um aviso a cada 6 h)
 
 WARN="${EZOMAR_DISK_WARN:-${EZOMAR_TMP_WARN:-85}}"
 STATE="${XDG_STATE_HOME:-$HOME/.local/state}/ezomar"
@@ -53,6 +58,58 @@ STAMP="$STATE/tmp-guard.stamp"
 # Uma vez por hora: disco cheio não se resolve em cinco minutos, e repetir o
 # aviso a cada verificação só ensina a ignorá-lo.
 COOLDOWN_MIN="${EZOMAR_TMP_WARN_COOLDOWN_MIN:-60}"
+
+# Worktree git dentro de /tmp. Roda antes do teste de disco, que sai cedo quase
+# sempre. A limpeza automática do /tmp apaga os arquivos velhos e deixa as
+# pastas, e o backup-wip só passou a olhar para lá depois de sete worktrees
+# serem achados ocos (12/2026). O aviso existe para o worktree ser movido
+# enquanto ainda tem conteúdo. Um aviso a cada 6 h, para não virar ruído.
+check_tmp_worktrees() {
+  [ "${EZOMAR_TMP_WORKTREE_WARN:-on}" != off ] || return 0
+  local stamp="$STATE/tmp-worktree.stamp" found f wt admin age
+  # Sem limite de profundidade: o scratchpad de agente deixa o worktree seis ou
+  # mais níveis abaixo de /tmp, e com limite de 6 níveis o aviso nunca
+  # disparava. O custo fica contido por não descer em .git nem em node_modules.
+  found="$(timeout 10 find /tmp -xdev \
+      \( -type d \( -name .git -o -name node_modules \) -prune \) -o \
+      \( -type f -name .git -print \) 2>/dev/null \
+    | while IFS= read -r f; do
+        wt="${f%/.git}"
+        admin=""
+        IFS= read -r admin 2>/dev/null <"$f"
+        case "$admin" in
+          "gitdir: "*/worktrees/*) admin="${admin#gitdir: }" ;;
+          *) continue ;;
+        esac
+        case "$admin" in /*) ;; *) admin="$wt/$admin" ;; esac
+        admin="$(readlink -m -- "$admin" 2>/dev/null)"
+        # Dono que também mora em /tmp é clone descartável ou fixture de teste:
+        # mover o worktree não salva nada, e o aviso falso gasta o intervalo.
+        case "$admin" in ""|/tmp/*) continue ;; esac
+        # Registro já podado no dono: não há mais o que mover.
+        [ -d "$admin" ] || continue
+        # Oco, a limpeza já levou os arquivos. Avisar agora é tarde, e repetir
+        # até o .git sumir só ensina a ignorar.
+        [ -n "$(find "$wt" -mindepth 1 ! -name .git ! -type d -print -quit 2>/dev/null)" ] || continue
+        printf '%s\n' "$wt"
+      done | head -8)"
+  [ -n "$found" ] || return 0
+  mkdir -p "$STATE"
+  if [ -f "$stamp" ]; then
+    age=$(( ( $(date +%s) - $(stat -c %Y "$stamp" 2>/dev/null || echo 0) ) / 60 ))
+    [ "$age" -lt 360 ] && return 0
+  fi
+  touch "$stamp"
+  if command -v notify-send >/dev/null 2>&1; then
+    notify-send -u normal -a "Sistema" -h "string:x-dunst-stack-tag:ezomar-tmp-worktree" \
+      "Worktree git em /tmp" \
+      "Mova com git worktree move: o /tmp é limpo sozinho e não entra no backup.
+
+$found" 2>/dev/null || true
+  fi
+  printf '%s  worktree em /tmp:\n%s\n' "$(date -Is)" "$found" >> "$STATE/tmp-guard.log"
+}
+check_tmp_worktrees
 
 # O / é o que importa: é dele que /tmp, /home e /var tiram espaço.
 usage="$(df -P / 2>/dev/null | awk 'NR==2{print $5+0}')"

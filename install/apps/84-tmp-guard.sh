@@ -6,6 +6,14 @@ set -euo pipefail
 # Duas vezes o /tmp encheu aqui e o sintoma apareceu longe da causa: um backup
 # truncado no meio da compressão, e um terminal que parou de devolver saída.
 # Nos dois casos o tempo foi gasto investigando o sintoma.
+#
+# O mesmo script avisa de worktree git dentro de /tmp: a limpeza automática
+# esvazia a pasta, e sete deles foram achados ocos em 12/2026.
+#
+# Botões. Quem lê é o ezomar-tmp-guard, a cada execução do timer, então valem
+# no ambiente do serviço (systemctl --user edit ezomar-tmp-guard.service):
+#   EZOMAR_DISK_WARN           porcentagem de disco que dispara o aviso (padrão 85)
+#   EZOMAR_TMP_WORKTREE_WARN   "off" desliga o aviso de worktree em /tmp
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 TPL="$SCRIPT_DIR/../templates/tmp-guard"
@@ -29,3 +37,4 @@ if ! systemctl --user enable --now ezomar-tmp-guard.timer >/dev/null 2>&1; then
   exit 1
 fi
 say "Avisa quando o disco passar de ${EZOMAR_DISK_WARN:-85}%, dizendo quem ocupa. Log: ~/.local/state/ezomar/tmp-guard.log"
+say "Avisa também de worktree git em /tmp, a tempo de mover com git worktree move (EZOMAR_TMP_WORKTREE_WARN=off desliga)."

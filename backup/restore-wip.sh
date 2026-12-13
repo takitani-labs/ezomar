@@ -61,6 +61,32 @@ bundle_has_prerequisite() {
   return 1
 }
 
+# Quem segura a branch $1 em outro worktree, pela lista do próprio git. Registro
+# "prunable" é o de pasta (ou .git) sumida: segura a branch sem checkout nenhum
+# atrás. Vivo e travado (lock) caem em HOLDER_LIVE.
+branch_holders() {
+  local line wt="" on=false stale=false
+  HOLDER_LIVE=""
+  HOLDER_STALE=""
+  while IFS= read -r -d '' line; do
+    case "$line" in
+      "worktree "*) wt="${line#worktree }" ;;
+      "branch refs/heads/$1") on=true ;;
+      prunable*) stale=true ;;
+      "")
+        if [ "$on" = true ] && [ "$stale" = true ]; then
+          HOLDER_STALE="$wt"
+        elif [ "$on" = true ]; then
+          HOLDER_LIVE="$wt"
+        fi
+        on=false
+        stale=false
+        ;;
+    esac
+  done < <(repo_git worktree list --porcelain -z 2>/dev/null)
+  return 0
+}
+
 while IFS=$'\t' read -r id rel64 branch64 remote64 common_key owns_refs head64 is_bare; do
   [ -n "${id:-}" ] || continue
   rel="$(printf '%s' "$rel64" | base64 -d)"
@@ -75,9 +101,40 @@ while IFS=$'\t' read -r id rel64 branch64 remote64 common_key owns_refs head64 i
   detached_bundle="$artifact/detached.bundle"
   [ -d "$artifact" ] || [ -f "$commits_bundle" ] || [ -f "$stash_bundle" ] || continue
   repo="$HOME/$rel"
+
   applied=()
   missed=()
   checkout_ok=true
+
+  # Restore rodado na máquina de origem, sem format: o worktree de fora do $HOME
+  # pode continuar vivo no caminho original. Um .git ali não prova que o WIP
+  # está dentro: a limpeza do /tmp leva os arquivos e deixa o .git, e o caminho
+  # pode ter sido reusado por outra branch. Por isso a entrada não é pulada. Se
+  # o worktree vivo é do dono DESTE $HOME e está na branch (ou no HEAD
+  # destacado) do manifesto, o caminho normal roda em cima dele: patch e não
+  # rastreados são conferidos, e o que faltar é reposto ou sai como parcial.
+  # Qualquer outro caso volta em _fora-das-raizes, sem tocar no que está vivo.
+  origin=""
+  owner_rel="${OWNER_REL["$common_key"]:-}"
+  if [ -f "$artifact/outside-roots.path" ]; then
+    IFS= read -r origin <"$artifact/outside-roots.path" || true
+  fi
+  if [ -n "$origin" ] && [ "$origin" != "$repo" ] && [ -n "$owner_rel" ] && [ -f "$origin/.git" ]; then
+    origin_common="$(git -C "$origin" rev-parse --path-format=absolute --git-common-dir 2>/dev/null || true)"
+    [ -z "$origin_common" ] || origin_common="$(readlink -f -- "$origin_common" 2>/dev/null || true)"
+    if [ -n "$origin_common" ] \
+       && { [ "$origin_common" = "$(readlink -f -- "$HOME/$owner_rel/.git" 2>/dev/null || true)" ] \
+            || [ "$origin_common" = "$(readlink -f -- "$HOME/$owner_rel" 2>/dev/null || true)" ]; }; then
+      origin_branch="$(git -C "$origin" symbolic-ref --short HEAD 2>/dev/null || true)"
+      origin_head="$(git -C "$origin" rev-parse --verify HEAD 2>/dev/null || true)"
+      if { [ "$branch" != - ] && [ "$origin_branch" = "$branch" ]; } \
+         || { [ "$branch" = - ] && [ "$head" != - ] && [ -z "$origin_branch" ] \
+              && [ "$origin_head" = "$head" ]; }; then
+        repo="$origin"
+        applied+=("conferido no worktree vivo em $origin")
+      fi
+    fi
+  fi
 
   repo_exists() {
     if [ "$is_bare" = true ]; then
@@ -94,6 +151,21 @@ while IFS=$'\t' read -r id rel64 branch64 remote64 common_key owns_refs head64 i
     fi
   }
 
+  # Marca que o restore-repos deixa na entrada cujo checkout não terminou: num
+  # clone, ezomar.checkoutPending no config; num worktree, a tranca com o motivo
+  # dele. A retomada de lá faz "reset --hard", que apagaria o WIP aplicado agora.
+  if repo_exists; then
+    git_dir="$(repo_git rev-parse --absolute-git-dir 2>/dev/null || true)"
+    if { [ -f "$git_dir/commondir" ] \
+         && [ "$(cat "$git_dir/locked" 2>/dev/null || true)" = "ezomar restore-repos: checkout pendente" ]; } \
+       || { [ ! -f "$git_dir/commondir" ] \
+            && [ "$(repo_git config --local --type=bool --get ezomar.checkoutPending 2>/dev/null || true)" = true ]; }; then
+      say "  ! $rel: checkout incompleto: rode o restore-repos antes e repita; nada foi aplicado"
+      PARTIAL=$((PARTIAL + 1))
+      continue
+    fi
+  fi
+
   # Antes de pensar em clonar: se esta entrada é um worktree ligado e o dono dos
   # refs já está no disco, o certo é pendurá-lo no dono. Sai instantâneo, sem
   # rede, e os objetos continuam compartilhados como na máquina de origem. Fica
@@ -101,10 +173,53 @@ while IFS=$'\t' read -r id rel64 branch64 remote64 common_key owns_refs head64 i
   # no mesmo caminho que os repositórios normais percorrem.
   if ! repo_exists && [ "$owns_refs" != true ] && [ "$is_bare" = false ]; then
     owner_rel="${OWNER_REL["$common_key"]:-}"
-    if [ -n "$owner_rel" ] && [ -e "$HOME/$owner_rel/.git" ]; then
+    owner_git=()
+    if [ -n "$owner_rel" ]; then
+      if [ -e "$HOME/$owner_rel/.git" ]; then
+        owner_git=(git -C "$HOME/$owner_rel")
+      elif [ "$(git --git-dir="$HOME/$owner_rel" rev-parse --is-bare-repository 2>/dev/null || true)" = true ]; then
+        # Dono bare não tem .git dentro: o repositório é a própria pasta. Sem
+        # este ramo o worktree dele voltava como clone independente.
+        owner_git=(git --git-dir="$HOME/$owner_rel")
+      fi
+    fi
+    if [ ${#owner_git[@]} -gt 0 ]; then
       mkdir -p "$(dirname "$repo")"
-      if git -C "$HOME/$owner_rel" worktree add --detach "$repo" 2>/dev/null; then
+      # Sem prune no dono: ele apaga todo registro cujo .git sumiu, inclusive o
+      # de worktree oco e o de disco desmontado, e o registro é o que mantém
+      # alcançáveis o HEAD destacado e o index daquele worktree. Este script
+      # não apaga nada; a branch presa em registro velho se resolve na seleção.
+      if "${owner_git[@]}" worktree add --detach "$repo" 2>/dev/null; then
         applied+=("worktree pendurado em $owner_rel")
+      else
+        # O add recusa caminho que o dono ainda tem registrado. Clonar por cima
+        # deixaria o registro velho apontando para um clone independente, então
+        # a entrada para aqui e a decisão sobre o registro fica com o usuário.
+        repo_real="$(readlink -m -- "$repo" 2>/dev/null || true)"
+        at_record=false
+        record_lock=""
+        while IFS= read -r -d '' line; do
+          case "$line" in
+            "worktree $repo"|"worktree $repo_real") at_record=true ;;
+            locked) [ "$at_record" = false ] || record_lock="sem motivo anotado" ;;
+            "locked "*) [ "$at_record" = false ] || record_lock="motivo: ${line#locked }" ;;
+          esac
+          [ -z "$line" ] && [ "$at_record" = true ] || continue
+          say "  ! $rel: $owner_rel ainda guarda o registro de um worktree neste caminho, sem checkout utilizável; nada foi apagado nem recriado"
+          # O remédio depende do estado: o "worktree remove" só passa com a
+          # pasta sumida e o registro sem tranca. O repair sem caminho é o que
+          # refaz o .git (com o caminho ele refaz e ainda sai com erro).
+          if [ -d "$repo" ]; then
+            say "      a pasta existe sem um .git que funcione; para religar ao registro: git -C \"$HOME/$owner_rel\" worktree repair"
+            say "      (religa todo worktree desse dono cuja pasta perdeu o .git; não apaga nada)"
+          elif [ -n "$record_lock" ]; then
+            say "      o registro está trancado ($record_lock); se a tranca não vale mais: git -C \"$HOME/$owner_rel\" worktree unlock \"$repo\""
+          else
+            say "      para liberar só esse registro: git -C \"$HOME/$owner_rel\" worktree remove \"$repo\""
+          fi
+          FAIL=$((FAIL + 1))
+          continue 2
+        done < <("${owner_git[@]}" worktree list --porcelain -z 2>/dev/null)
       fi
     fi
   fi
@@ -203,8 +318,7 @@ while IFS=$'\t' read -r id rel64 branch64 remote64 common_key owns_refs head64 i
                 else
                   missed+=("branch $name não avançou com fast-forward limpo")
                 fi
-              elif [ "$is_bare" = false ] \
-                   && repo_git worktree list --porcelain | grep -Fxq "branch $dest_ref"; then
+              elif [ "$is_bare" = false ] && branch_holders "$name" && [ -n "$HOLDER_LIVE" ]; then
                 applied+=("branch $name pertence a outro worktree; adiada para ele")
               elif repo_git update-ref "$dest_ref" "$sha" "$old"; then
                 applied+=("branch $name avançada")
@@ -288,8 +402,18 @@ while IFS=$'\t' read -r id rel64 branch64 remote64 common_key owns_refs head64 i
         if repo_git checkout --quiet "$branch" 2>/dev/null; then
           applied+=("branch $branch selecionada")
         else
-          missed+=("branch $branch não pôde ser selecionada; patches não aplicados")
-          checkout_ok=false
+          # Branch presa em registro de worktree cuja pasta sumiu (format, /tmp
+          # limpo): o registro fica, a branch é selecionada mesmo assim e o
+          # usuário fica sabendo qual é. Presa em worktree vivo ou travado, a
+          # recusa do git vale.
+          branch_holders "$branch"
+          if [ -z "$HOLDER_LIVE" ] && [ -n "$HOLDER_STALE" ] \
+             && repo_git checkout --quiet --ignore-other-worktrees "$branch" 2>/dev/null; then
+            applied+=("branch $branch selecionada (o registro velho do worktree $HOLDER_STALE também aponta para ela e não foi apagado)")
+          else
+            missed+=("branch $branch não pôde ser selecionada; patches não aplicados")
+            checkout_ok=false
+          fi
         fi
       fi
     elif [ "$head" != - ]; then
@@ -320,6 +444,37 @@ while IFS=$'\t' read -r id rel64 branch64 remote64 common_key owns_refs head64 i
       missed+=("$patch_name conflita; mantido no tarball")
     fi
   done
+
+  # Worktree no caminho de origem que perdeu arquivos (a limpeza do /tmp leva os
+  # arquivos e deixa o .git): rastreado que sumiu não volta por patch nem por
+  # não rastreado, e a entrada sairia como completa. O que o próprio WIP apagou
+  # não conta: o esperado é o HEAD mais o patch, montado num index à parte. Se
+  # esse index não fecha (o worktree andou depois do backup), não dá para saber
+  # o que era esperado e nada é contado. Só os arquivos que faltam voltam, do
+  # index do worktree: checkout-index sem -f não sobrescreve nada, e um
+  # git restore . aqui apagaria as edições sem git add que sobraram no disco.
+  if [ "$is_bare" = false ] && [ -n "$origin" ] && [ "$repo" = "$origin" ]; then
+    want_index="$TMP_DIR/index-$id"
+    want_ok=true
+    GIT_INDEX_FILE="$want_index" repo_git read-tree HEAD 2>/dev/null || want_ok=false
+    if [ "$want_ok" = true ] && [ -f "$artifact/worktree.patch" ]; then
+      GIT_INDEX_FILE="$want_index" repo_git apply --cached "$artifact/worktree.patch" 2>/dev/null || want_ok=false
+    fi
+    if [ "$want_ok" = true ]; then
+      gone_list="$TMP_DIR/gone-$id"
+      comm -z -12 <(repo_git ls-files --deleted -z 2>/dev/null | sort -z) \
+                  <(GIT_INDEX_FILE="$want_index" repo_git ls-files --deleted -z 2>/dev/null | sort -z) \
+        >"$gone_list"
+      gone="$(tr -dc '\0' <"$gone_list" | wc -c)"
+      if [ "$gone" -gt 0 ]; then
+        if repo_git checkout-index -z --stdin <"$gone_list" 2>/dev/null; then
+          applied+=("$gone arquivo(s) rastreado(s) que tinham sumido deste worktree voltaram do index")
+        else
+          missed+=("$gone arquivo(s) rastreado(s) sumiram deste worktree e o git não os recolocou; nada foi sobrescrito")
+        fi
+      fi
+    fi
+  fi
 
   if [ -f "$artifact/untracked.tar" ]; then
     if [ "$checkout_ok" = false ] || [ "$is_bare" = true ]; then
