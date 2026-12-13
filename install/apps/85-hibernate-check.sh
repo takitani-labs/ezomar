@@ -18,7 +18,17 @@ say() { echo "[ezomar][hibernate] $*"; }
 install -D -m 0755 "$SRC" "$BIN"
 say "Instalado: $BIN"
 
+# Máquina recém-formatada vem sem hibernação. O setup do Omarchy cria um swapfile
+# do tamanho da RAM no disco de boot e reconstrói o boot, por isso ele mesmo pede
+# confirmação (e sudo); aqui só o chamamos quando há terminal para responder.
+#   EZOMAR_HIBERNATE_SETUP=off  não oferece mais (para quem recusou de propósito)
 if ! omarchy hibernation available >/dev/null 2>&1; then
-  say "A máquina não está com hibernação configurada."
-  say "Para configurar: omarchy hibernation setup"
+  if [ "${EZOMAR_HIBERNATE_SETUP:-ask}" != off ] && [ -t 0 ] && [ -t 1 ]; then
+    say "A máquina não está com hibernação configurada. Chamando o setup do Omarchy."
+    omarchy hibernation setup \
+      || say "O setup não terminou. Para tentar de novo: omarchy hibernation setup" >&2
+  else
+    say "A máquina não está com hibernação configurada."
+    say "Para configurar: omarchy hibernation setup"
+  fi
 fi

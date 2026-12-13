@@ -61,6 +61,12 @@ set -euo pipefail
 # presente, o 54 acharia o rustup e pularia o instalador, e todo shell novo
 # reclamaria do arquivo ausente. Pelo mesmo motivo do nodejs, uv também não:
 # vem do mise (59), e é ele que o 73 usa.
+# npm entra por causa do Omarchy 4.6.1: ele traz o nodejs do pacman (dependência
+# do playwright-cli e do yt-dlp) mas não o npm, que no Arch é pacote separado, e
+# o 58 morreu com "npm: command not found" no format de dezembro de 2026. O
+# receio de sombrear o shim do mise não vale para ele: o /usr/bin/node já está
+# lá de fábrica e o mise config.toml dos dotfiles não declara node. O nodejs
+# continua fora da lista; onde faltar, vem como dependência do npm.
 # clang e llvm ficaram de fora de propósito. Esta instalação é sem -u, e o llvm
 # puxa o llvm-libs da versão do repositório; numa ISO com algumas semanas, o
 # mesa continua linkado no libLLVM antigo e a GPU some no reboot seguinte, sem
@@ -69,7 +75,8 @@ PKGS=(zsh atuin unzip 1password-cli gitleaks shellcheck remmina freerdp qbittorr
   microsoft-edge-stable-bin fuse2
   borg borgmatic cifs-utils tailscale lm_sensors smartmontools nvme-cli compsize
   sshfs lazydocker
-  google-chrome visual-studio-code-bin voxtype-bin fuzzel firefox)
+  google-chrome visual-studio-code-bin voxtype-bin fuzzel firefox
+  npm)
 
 # Do AUR, e só o que não existe em repositório nenhum (conferido com pacman -Si):
 #   grok-bot-bin   o agente desktop do Grok

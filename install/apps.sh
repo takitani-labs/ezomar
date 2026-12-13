@@ -5,6 +5,14 @@ SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" &>/dev/null && pwd)"
 
 export EZOMAR_AUTOMATED="${EZOMAR_AUTOMATED:-false}"
 
+# O que o 59 instala pelo mise só aparece por nome para os módulos seguintes se
+# os shims estiverem no PATH: o shell que chamou isto montou o PATH antes de o
+# gh existir, e sem isto o 72 trata o gh recém-instalado como "gh sem login" e
+# adia o clone. Vai no fim de propósito: nada que já responde no PATH muda de
+# dono, e o módulo que quer o shim na frente (65, 70, 73, 90) continua pondo
+# por conta própria.
+export PATH="$PATH:$HOME/.local/share/mise/shims"
+
 if sudo -n true 2>/dev/null; then
   echo "[ezomar] Sudo NOPASSWD disponível, continuando..."
 else

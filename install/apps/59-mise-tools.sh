@@ -3,14 +3,20 @@ set -euo pipefail
 
 # Instala o que o ~/.config/mise/config.toml declara.
 #
-# O arquivo vem do chezmoi (módulo 30) e lista dez ferramentas: opencode, bun,
-# node, uv, go, dotnet, gh, claude, codex e o grok via npm. O que faltava era
-# alguém rodar `mise install` depois que ele chega, então numa máquina limpa
-# nenhuma delas aparecia e só se descobria quando o comando não existia.
+# O arquivo vem do chezmoi (módulo 30). O que faltava era alguém rodar
+# `mise install` depois que ele chega, então numa máquina limpa nenhuma das
+# ferramentas aparecia e só se descobria quando o comando não existia.
 #
-# Este módulo vem DEPOIS do 58 de propósito: o mise e o npm declaram codex e
-# grok os dois, e quem ganha é quem estiver primeiro no PATH. Deixar o mise por
-# último faz o shim dele valer, que é o que a máquina de origem usava.
+# A lista mora nos dotfiles e muda (hoje: aws-cli, azure-cli, bun, dotnet, gh,
+# go, pre-commit, terraform, uv). A que o resto do fluxo cobra é o gh: o
+# .gitconfig dos dotfiles reescreve git@github.com: para https e chama o shim
+# do mise como credential helper, pelo caminho absoluto. Todo clone privado
+# feito depois do chezmoi (50, 72, restore-repos) depende deste módulo já ter
+# rodado; sem o shim o git para pedindo usuário no terminal.
+#
+# Nada aqui depende do 58. O número vem de quando o config.toml declarava
+# codex e grok, que o npm também instala; hoje ele não declara nenhum dos dois,
+# nem o node.
 
 command -v mise >/dev/null 2>&1 || {
   echo "[ezomar][mise] mise não encontrado. O Omarchy costuma trazer; instale antes." >&2
@@ -32,11 +38,35 @@ echo "[ezomar][mise] $CONFIG declara $DECLARED ferramenta(s). Instalando o que f
 # esperando confirmação no meio do dia do format não ajuda ninguém.
 mise install --yes
 
-echo "[ezomar][mise] Instalado. O que responde agora:"
-for bin in opencode codex grok bun node uv go gh; do
-  path="$(command -v "$bin" 2>/dev/null || true)"
-  printf '[ezomar][mise]   %-9s %s\n' "$bin" "${path:-AUSENTE}"
+# A lista sai do próprio mise, e não de nomes escritos aqui, porque a lista
+# escrita envelheceu junto com o config.toml e passou a acusar AUSENTE para
+# ferramenta que ninguém declarava mais.
+echo "[ezomar][mise] Instalado. O que o mise entrega agora:"
+{ mise ls --current --no-header 2>/dev/null || true; } | while IFS= read -r line; do
+  echo "[ezomar][mise]   $line"
 done
+
+# O teste é pelo caminho que o .gitconfig chama, não por `command -v gh`: um gh
+# de outro lugar no PATH passaria aqui e o helper continuaria quebrado. No
+# format de 12/2026 o config.toml não declarava o gh e o primeiro clone privado
+# parou em "Username for 'https://github.com'".
+#
+# O shim é chamado, e não só procurado: ele é um link para /usr/bin/mise e
+# continua executável depois que o gh sai do config.toml, quando passa a
+# responder "No version is set for shim: gh". Roda a partir do $HOME para
+# valer o config global, e não um mise.toml do diretório de onde o módulo foi
+# chamado.
+GH_SHIM="$HOME/.local/share/mise/shims/gh"
+RC=0
+if grep -qsF 'mise/shims/gh' "$HOME/.gitconfig" \
+  && ! (cd "$HOME" && timeout 60 "$GH_SHIM" --version >/dev/null 2>&1 </dev/null); then
+  echo "[ezomar][mise] O ~/.gitconfig usa $GH_SHIM como credential helper e ele não responde" >&2
+  echo "[ezomar][mise] (não existe, ou o config.toml deixou de declarar o gh)." >&2
+  echo "[ezomar][mise] Clone de repo privado do GitHub vai pedir usuário até isso ser corrigido:" >&2
+  echo "[ezomar][mise]   mise use -g gh@latest" >&2
+  echo "[ezomar][mise] e leve a linha gh = \"latest\" para dot_config/mise/config.toml nos dotfiles." >&2
+  RC=1
+fi
 
 # O kimi não é gerenciado pelo mise nem por npm: é um binário próprio em
 # ~/.kimi-code que se atualiza sozinho por CDN. Numa restauração ele já volta
@@ -67,3 +97,5 @@ else
     echo "[ezomar][mise] Aviso: o instalador do kimi falhou; siga sem ele." >&2
   fi
 fi
+
+exit "$RC"

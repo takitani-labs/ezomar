@@ -40,7 +40,7 @@ if ! systemctl is-enabled tailscaled >/dev/null 2>&1; then
     omarchy-install-service-tailscale
   else
     sudo systemctl enable --now tailscaled.service
-    sudo tailscale up --accept-routes
+    sudo tailscale up --accept-routes --operator="$USER"
     sudo tailscale set --operator="$USER"
   fi
 fi
@@ -49,12 +49,16 @@ fi
 # ficou habilitado, mas o nó nunca entrou no tailnet.
 if ! tailscale status >/dev/null 2>&1; then
   if [ ! -t 0 ]; then
-    say "tailscaled ligado mas não logado. Rode: sudo tailscale up --accept-routes" >&2
+    say "tailscaled ligado mas não logado. Rode: sudo tailscale up --accept-routes --operator=$USER" >&2
     exit 1
   fi
   say "tailscaled ligado mas não logado. Se a máquina foi formatada, apague o nó antigo"
   say "em https://login.tailscale.com/admin/machines antes de autorizar o login."
-  sudo tailscale up --accept-routes
+  # O --operator vai junto de propósito: com prefs já gravadas (o Omarchy deixa
+  # operador e accept-routes), o `up` recusa se alguma não for repetida. Outras
+  # prefs fora do padrão fazem ele recusar de novo, dizendo quais flags faltam;
+  # --reset passaria, mas apagaria essas prefs.
+  sudo tailscale up --accept-routes --operator="$USER"
 fi
 
 # O operador deixa o usuário mexer no serve sem sudo; o Omarchy já faz isso no

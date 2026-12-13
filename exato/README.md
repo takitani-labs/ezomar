@@ -179,6 +179,19 @@ Com TTY, `cryptsetup --allow-discards --persistent refresh <mapper>` pede a senh
 do disco para aplicar ao vivo; sem TTY, reinicie. Root sem LUKS ou disco sem TRIM
 são dispensados. Não se força refresh nem se pede senha em execução remota.
 
+O módulo pessoal 77 passou a ler também o `/proc/cmdline`; o módulo da Exato,
+não. Quando `/etc/default/limine` não existe, ou não tem a entrada do mapper, o
+77 aceita como prova o cmdline do boot (`cryptdevice=...:<mapper>:allow-discards`
+ou `rd.luks.options=[<uuid>=]discard`, com o UUID casado ao mapper pelo
+`rd.luks.name`), confirma e sai sem editar nada. É o caso do Omarchy 4.6.1, que
+não tem `/etc/default/limine` e já sobe com discard. Sem o arquivo e sem discard
+no cmdline ele não edita o boot: avisa quando o TRIM já está ativo e falha com o
+comando do `cryptsetup` quando não está. Com a entrada do mapper no arquivo e sem
+`allow-discards`, o 77 edita como antes, porque o cmdline conta o boot que já
+aconteceu e o arquivo decide o próximo. O `exato/modules/40-trim.sh` continua
+lendo só `/etc/default/limine`, e ainda não foi ensaiado numa instalação sem esse
+arquivo.
+
 O módulo de recuperação apenas orienta `cryptsetup luksAddKey <partição-LUKS>` e
 teste da nova senha. Guarde a recuperação no cofre **Employee** do 1Password como
 **`Exato <hostname> LUKS recovery`**. Não há geração, gravação ou automação de senha.
@@ -289,7 +302,16 @@ bash install/apps/77-luks-trim.sh </dev/null
 (cd exato/arch/tmagent-bin && makepkg --printsrcinfo >/dev/null)
 ```
 
-A checagem do módulo 77 depende de acesso de leitura aos dispositivos reais em
+O `tests/exato-legacy-trim.sh`, que o laço acima já roda, executa o módulo 77 em
+dez cenários com `findmnt`, `lsblk` e `sudo` simulados, trocando
+`/etc/default/limine` e `/proc/cmdline` por arquivos temporários: limine com a
+flag; sem limine e com discard no cmdline, nos dois formatos; sem limine e sem
+discard, com o TRIM ativo (aviso) e desligado (falha); limine sem a flag com o
+boot atual já em discard, que tem de chegar à edição; e limine que só tem a
+entrada de outro mapper. O `sudo` simulado só registra a chamada.
+
+A linha `bash install/apps/77-luks-trim.sh </dev/null` roda o módulo de verdade,
+contra a máquina. Essa checagem depende de acesso de leitura aos dispositivos reais em
 `/dev/mapper`; um sandbox que exponha findmnt/sysfs mas esconda o device node não
 consegue executar o caminho de detecção. Não use sudo para contornar esse caso.
 O PKGBUILD é uma definição carregada pelo makepkg: flags estritas ficam em

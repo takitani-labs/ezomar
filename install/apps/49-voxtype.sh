@@ -42,6 +42,7 @@ MODEL="${EZOMAR_VOXTYPE_MODEL:-large-v3-turbo}"
 LANGUAGE="${EZOMAR_VOXTYPE_LANGUAGE:-pt}"
 GPU="${EZOMAR_VOXTYPE_GPU:-auto}"
 MODEL_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/voxtype/models"
+CONF="${XDG_CONFIG_HOME:-$HOME/.config}/voxtype/config.toml"
 
 say() { echo "[ezomar][voxtype] $*"; }
 
@@ -58,6 +59,21 @@ fi
 # com o resto da máquina.
 cores="$(lscpu -p=CORE,SOCKET 2>/dev/null | grep -v '^#' | sort -u | wc -l)"
 [ "$cores" -gt 0 ] 2>/dev/null || cores="$(nproc)"
+
+# Sem config do usuário o voxtype resolve para /etc/voxtype/config.toml, e todo
+# `config set` morre em "Permission denied" (máquina recém-formatada, 12/2026).
+# Não existe `voxtype config init`: o caminho é o arquivo existir. A cópia do
+# padrão do pacote preserva o que ele traz ligado (o hotkey embutido desligado,
+# por exemplo); sem o pacote, um arquivo vazio também é aceito.
+if [ ! -e "$CONF" ] && [ ! -L "$CONF" ]; then
+  mkdir -p "$(dirname "$CONF")"
+  if [ -r /etc/voxtype/config.toml ]; then
+    install -m 0644 /etc/voxtype/config.toml "$CONF"
+  else
+    : >"$CONF"
+  fi
+  say "Config do usuário criado: $CONF"
+fi
 
 # Tudo que não depende do modelo vem antes do download, para uma falha nele não
 # deixar o ditado sem língua nem modo.
@@ -102,7 +118,11 @@ else
     say "Não consegui baixar o modelo $MODEL; o local fica com '$(voxtype config get whisper.model 2>/dev/null)'. Rode de novo para tentar." >&2
   fi
 fi
-[ -f "$MODEL_DIR/ggml-$MODEL.bin" ] && voxtype config set whisper.model "$MODEL" >/dev/null 2>&1
+# O erro do voxtype aparece: calado, o módulo morria aqui sem dizer por quê.
+if [ -f "$MODEL_DIR/ggml-$MODEL.bin" ] && ! voxtype config set whisper.model "$MODEL" >/dev/null; then
+  say "Não consegui gravar whisper.model em $CONF." >&2
+  exit 1
+fi
 
 systemctl --user restart voxtype >/dev/null 2>&1 || true
 say "Ditado em '$LANGUAGE' com '$(voxtype config get whisper.model 2>/dev/null)' ($(basename "$(readlink -f /usr/bin/voxtype)"))."

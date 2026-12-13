@@ -56,7 +56,7 @@ MARKETPLACES=(
 
 PLUGINS=(
   codex@openai-codex
-  webwright@webwright
+  cuawright@cuawright
   feature-dev@claude-plugins-official
   frontend-design@claude-plugins-official
   playwright@claude-plugins-official

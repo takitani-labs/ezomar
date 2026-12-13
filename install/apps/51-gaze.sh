@@ -36,8 +36,33 @@ if ! ls /dev/video* >/dev/null 2>&1; then
   exit 0
 fi
 
+# O plugin de lock tem de ser o link que o pacote cria. Um restore de backup pode
+# deixar ali uma PASTA com o plugin de uma versão velha (aconteceu em 12/2026:
+# 0.4.1, feito para o Omarchy 4.0.2, numa máquina com o 0.6.2), e o
+# `gaze-omarchy enable` não troca o que não é dele. A pasta vai para o lado, com
+# data, e o link do pacote entra no lugar.
+fix_lock_plugin() {
+  local link="${XDG_CONFIG_HOME:-$HOME/.config}/omarchy/plugins/com.gundulabs.gaze.lock"
+  local src=/usr/share/gaze/omarchy
+  command -v gaze-omarchy >/dev/null 2>&1 && [ -d "$src" ] || return 0
+  if [ -L "$link" ] && [ "$(readlink "$link")" = "$src" ]; then
+    return 0
+  fi
+  if [ -e "$link" ] || [ -L "$link" ]; then
+    mv -- "$link" "$link.antigo-$(date +%Y%m%d-%H%M%S)"
+    say "Plugin de lock antigo movido para o lado; entra o do pacote."
+  fi
+  # Fora de shell interativo o OMARCHY_PATH não vem, e o enable precisa dele.
+  if OMARCHY_PATH="${OMARCHY_PATH:-/usr/share/omarchy}" gaze-omarchy enable; then
+    say "Lock por rosto ligado."
+  else
+    say "Não consegui ligar o lock. Com a tela destravada: gaze-omarchy enable" >&2
+  fi
+}
+
 if pacman -Qq gaze-bin gaze-omarchy-bin >/dev/null 2>&1; then
   say "Gaze já instalado ($(pacman -Q gaze-bin | awk '{print $2}'))."
+  fix_lock_plugin
   if grep -q pam_gaze /etc/pam.d/sudo 2>/dev/null; then say "sudo: pam_gaze ativo."; else say "sudo: sem pam_gaze."; fi
   exit 0
 fi
@@ -62,4 +87,5 @@ trap 'rm -rf -- "$tmp"' EXIT
 curl -fsSL https://gaze.gundulabs.com/install.sh -o "$tmp/install.sh"
 sh "$tmp/install.sh"
 
+fix_lock_plugin
 say "Falta cadastrar o rosto, na frente da câmera: gaze add-face \"$USER\""

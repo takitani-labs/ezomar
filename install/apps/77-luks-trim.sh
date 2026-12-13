@@ -17,7 +17,9 @@ set -euo pipefail
 #   24 GB seguidos               681 MB/s  ->  1,5 GB/s
 #
 # Checa antes de mexer: se o Omarchy já tiver corrigido no instalador, o
-# mapper do root já anuncia discard e o módulo só confirma e sai.
+# mapper do root já anuncia discard e o módulo só confirma e sai. É o caso do
+# Omarchy 4.6.1: não existe /etc/default/limine e o cmdline do boot já vem com
+# rd.luks.options=<uuid>=discard.
 #
 # O que ele faz quando falta:
 #   1. acrescenta :allow-discards no cryptdevice= de /etc/default/limine e roda
@@ -53,18 +55,75 @@ if [ -z "$disk" ] || [ "$(lsblk -dno DISC-MAX "/dev/$disk" | tr -d ' ')" = 0B ];
   exit 0
 fi
 
+# O cmdline do boot atual já manda repassar TRIM para o mapper $1? Aceita os
+# dois formatos: cryptdevice=...:nome:allow-discards (hook encrypt) e
+# rd.luks.options=[<uuid>=]discard (sd-encrypt), com o UUID casado ao nome pelo
+# rd.luks.name=<uuid>=nome. Opção sem UUID só vale para quem não tem uma própria.
+cmdline_discard() {
+  awk -v name="$1" '
+    { for (i = 1; i <= NF; i++) {
+        w = $i
+        if (w ~ /^cryptdevice=/) {
+          n = split(w, a, ":")
+          if (n >= 3 && a[2] == name && ("," a[3] ",") ~ /,allow-discards,/) ok = 1
+        } else if (w ~ /^(rd\.)?luks\.name=/) {
+          sub(/^[^=]*=/, "", w); p = index(w, "=")
+          if (p && substr(w, p + 1) == name) mine[tolower(substr(w, 1, p - 1))] = 1
+        } else if (w ~ /^(rd\.)?luks\.options=/) {
+          sub(/^[^=]*=/, "", w); opt[++k] = w
+        }
+      } }
+    END {
+      # Sem rd.luks.name o sd-encrypt chama o mapper de luks-<uuid>.
+      if (name ~ /^luks-/) mine[tolower(substr(name, 6))] = 1
+      for (j = 1; j <= k; j++) {
+        o = opt[j]; p = index(o, "="); id = tolower(substr(o, 1, p - 1))
+        if (p && id ~ /^[0-9a-f-]+$/ && length(id) >= 32) {
+          if (id in mine) { own = 1; if (("," substr(o, p + 1) ",") ~ /,(discard|allow-discards),/) ok = 1 }
+        } else if (("," o ",") ~ /,(discard|allow-discards),/) all = 1
+      }
+      if (all && !own) ok = 1
+      exit !ok
+    }' /proc/cmdline 2>/dev/null
+}
+
 conf=/etc/default/limine
 live="$(lsblk -dno DISC-MAX "$src" | tr -d ' ')"
 boot=no
-grep -q "cryptdevice=[^ ]*:${name}:[^ ]*allow-discards" "$conf" 2>/dev/null && boot=yes
+# O status do grep separa "tem a entrada do mapper" (0) de "arquivo sem a
+# entrada" (1) e de "arquivo ausente ou ilegível" (2). O último é o Omarchy
+# 4.6+, que não usa $conf: a linha do kernel mora em outro lugar e este módulo
+# não sabe editá-la.
+found=0
+grep -q "cryptdevice=[^ ]*:${name}\b" "$conf" 2>/dev/null || found=$?
+if grep -q "cryptdevice=[^ ]*:${name}:[^ ]*allow-discards" "$conf" 2>/dev/null; then
+  boot=yes
+  why="o boot já tem allow-discards"
+elif [ "$found" -ne 0 ] && cmdline_discard "$name"; then
+  # /proc/cmdline conta o boot que já aconteceu; $conf decide o próximo. Por isso
+  # o cmdline só serve de prova quando $conf não manda neste mapper. Com a
+  # entrada lá e sem allow-discards, segue para a edição abaixo.
+  boot=yes
+  why="o cmdline do boot já pede discard"
+fi
 
 if [ "$live" != 0B ] && [ "$boot" = yes ]; then
-  say "TRIM já atravessa o LUKS ($name, DISC-MAX $live) e o boot já tem allow-discards."
+  say "TRIM já atravessa o LUKS ($name, DISC-MAX $live) e $why."
   exit 0
 fi
 
 if [ "$boot" = no ]; then
-  if ! grep -q "cryptdevice=[^ ]*:${name}\b" "$conf" 2>/dev/null; then
+  if [ "$found" -ge 2 ]; then
+    if [ "$live" != 0B ]; then
+      say "TRIM ativo agora ($name, DISC-MAX $live), mas $conf não existe e o cmdline do boot não pede discard." >&2
+      say "Deve vir da flag persistente do LUKS2 ou do crypttab. Confira: sudo cryptsetup status $name | grep flags" >&2
+      exit 0
+    fi
+    say "TRIM desligado no $name e $conf não existe: não sei editar o boot desta instalação; não mexo." >&2
+    say "Para ligar à mão (LUKS2, vale também nos próximos boots): sudo cryptsetup --allow-discards --persistent refresh $name" >&2
+    exit 1
+  fi
+  if [ "$found" -ne 0 ]; then
     say "Não achei cryptdevice=...:$name em $conf. Instalação diferente da do Omarchy; não mexo." >&2
     exit 1
   fi
