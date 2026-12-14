@@ -35,6 +35,10 @@ if settings.is_file():
             if isinstance(key, str) and key:
                 env[key] = str(value)
 env["CLAUDE_CONFIG_DIR"] = profile_dir
+# Moving a session between profiles is the point of this script, so skip the
+# "This session belongs to another account" picker (Claude Code >= 2.1.339)
+# and keep the same session id instead of forcing a copy.
+env["CLAUDE_CODE_DISABLE_ACCOUNT_DIALOG"] = "1"
 os.execvpe("claude", ["claude", "--resume", session_id], env)
 ' "$profile_dir" "$session_id"
 fi
