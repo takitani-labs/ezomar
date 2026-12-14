@@ -61,6 +61,7 @@ export PATH="$HOME/bin:$PATH"
 grep -Fq "pane send-text $HERDR_ACTIVE_PANE_ID /quit" "$HERDR_TEST_LOG"
 grep -Fq "pane send-keys $HERDR_ACTIVE_PANE_ID enter" "$HERDR_TEST_LOG"
 grep -Fq "pane run $HERDR_ACTIVE_PANE_ID env CODEX_HOME=$CODEX_PROFILES_ROOT/exato codex resume $session_id" "$HERDR_TEST_LOG"
+[ "$(cat "$CODEX_PROFILES_ROOT/.session-owner/$session_id")" = exato ]
 backup_dir="$CODEX_PROFILES_ROOT/exato/cache/herdr-session-handoff-backups"
 [ "$(find "$backup_dir" -type f -name "$session_id-*.jsonl" | wc -l)" -eq 1 ]
 grep -Fq 'stale target' "$backup_dir"/*.jsonl

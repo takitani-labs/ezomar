@@ -274,6 +274,16 @@ if [ "$agent" = "codex" ]; then
     mv -f -- "$temporary" "$target"
   fi
 
+  # After the link both accounts hold the rollout, and herdr restores the pane
+  # with a bare `codex resume <id>`. The codex() shell function reads this
+  # record to pick the account the session was moved to.
+  owner_dir="$PROFILES_ROOT/.session-owner"
+  mkdir -p "$owner_dir" || fail "não consegui criar $owner_dir; a sessão ficou fechada para evitar restore na conta errada."
+  if ! { printf '%s\n' "$target_profile" >"$owner_dir/$session_id.tmp.$$" &&
+    mv -f -- "$owner_dir/$session_id.tmp.$$" "$owner_dir/$session_id"; }; then
+    fail "não consegui gravar o dono da sessão Codex; a sessão ficou fechada para evitar restore na conta errada."
+  fi
+
   printf -v home_q '%q' "$PROFILES_ROOT/$target_profile"
   printf -v session_q '%q' "$session_id"
   resume_command="env CODEX_HOME=$home_q codex resume $session_q"
