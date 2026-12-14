@@ -58,7 +58,9 @@
         {
           "name": "codex-hooks-review",
           "match": "hooks need review|hooks are new or changed|hook needs review before it can run",
-          "keys": ["esc"],
+          "keys": [
+            "esc"
+          ],
           "note": "Esc pula sem confiar; confiar nos hooks é decisão do usuário."
         }
       ],
@@ -126,7 +128,9 @@
         {
           "name": "codex-hooks-review",
           "match": "hooks need review|hooks are new or changed|hook needs review before it can run",
-          "keys": ["esc"],
+          "keys": [
+            "esc"
+          ],
           "note": "Esc pula sem confiar; confiar nos hooks é decisão do usuário."
         }
       ],
@@ -203,13 +207,6 @@
         "KIMI_CODE_HOME": "$HOME/.kimi-code",
         "KIMI_MODEL_THINKING_EFFORT": "{EFFORT}"
       },
-      "tui": {
-        "args": [
-          "--auto",
-          "-m",
-          "{MODEL}"
-        ]
-      },
       "headless": {
         "bin": "$HOME/.kimi-code/bin/kimi",
         "args": [
@@ -227,7 +224,15 @@
           "ctrl+c",
           "ctrl+c"
         ]
-      }
+      },
+      "tui_disabled": {
+        "args": [
+          "--auto",
+          "-m",
+          "{MODEL}"
+        ]
+      },
+      "tui_disabled_reason": "2026-12-14: Kimi Code 2.10.0 renames its process to kimi-code and herdr 0.9.5 binds a started agent to the canonical kimi executable, so agent prompt answers agent_not_running. Without tui, tropa runs Kimi in pane mode (headless runner inside a herdr pane). Restore tui once herdr follows the kimi-code alias for named agents."
     },
     "kimi-personal": {
       "enabled": true,
@@ -251,13 +256,6 @@
         "KIMI_CODE_NO_AUTO_UPDATE": "1",
         "KIMI_MODEL_THINKING_EFFORT": "{EFFORT}"
       },
-      "tui": {
-        "args": [
-          "--auto",
-          "-m",
-          "{MODEL}"
-        ]
-      },
       "headless": {
         "bin": "$HOME/.kimi-code/bin/kimi",
         "args": [
@@ -275,7 +273,15 @@
           "ctrl+c",
           "ctrl+c"
         ]
-      }
+      },
+      "tui_disabled": {
+        "args": [
+          "--auto",
+          "-m",
+          "{MODEL}"
+        ]
+      },
+      "tui_disabled_reason": "2026-12-14: Kimi Code 2.10.0 renames its process to kimi-code and herdr 0.9.5 binds a started agent to the canonical kimi executable, so agent prompt answers agent_not_running. Without tui, tropa runs Kimi in pane mode (headless runner inside a herdr pane). Restore tui once herdr follows the kimi-code alias for named agents."
     },
     "glm-zai": {
       "enabled": true,
