@@ -325,6 +325,12 @@ Panel {
         index: i,
         name: String(p.providerName || p.name || p.providerId || "?"),
         plan: planOf(p),
+        // Plano sem janela de limite (ex.: Muse Code Power Usage): o coletor
+        // manda limits vazio sem erro. Sem isto a linha fica so com um traco,
+        // igual a uma conta com problema.
+        noWindows: limitWindows(p).length === 0 && planOf(p) !== "" && p.ready === true
+          && !p.limitsStale && String(p.authHelpText || "") === "" && String(p.usageStatusText || "") === "",
+        todayTokens: Number(p.todayTotalTokens || 0),
         vendorRank: vendorRank(p),
         // Os tres numeros do planejamento, cada um respondendo uma coisa:
         // a janela diz se da para comecar agora, a semana diz quanto sobra ate
@@ -1122,7 +1128,13 @@ Panel {
           // ordenada; os percentuais desceram para a linha de detalhe. Repetir
           // o numero nos dois lugares so tirava espaco do nome da conta.
           text: {
-            if (!overviewRow.known) return "—"
+            if (!overviewRow.known) {
+              if (overviewRow.row && overviewRow.row.noWindows)
+                return overviewRow.row.todayTokens > 0
+                  ? "sem limite · hoje " + usage.formatTokenCount(overviewRow.row.todayTokens)
+                  : "sem limite"
+              return "—"
+            }
             if (overviewRow.row.blocked) {
               var t = overviewRow.row.throttleResetMs
               return t > 0 ? "cheia · volta em " + root.formatDuration(t) : "cheia agora"

@@ -2,6 +2,14 @@
 set -euo pipefail
 
 REAL_HOME="$HOME"
+# Each account's collector runs with a private HOME, and Omarchy's runtime_env()
+# appends ~/.npm-global/bin and friends relative to that HOME. The systemd user
+# PATH lacks ~/.npm-global/bin, where codex lives now, so put the real dirs on
+# PATH before HOME is swapped.
+for dir in "$REAL_HOME/.npm-global/bin" "$REAL_HOME/.local/bin" "$REAL_HOME/.local/share/mise/shims"; do
+  case ":$PATH:" in *":$dir:"*) ;; *) [ -d "$dir" ] && PATH="$PATH:$dir" ;; esac
+done
+export PATH
 OMARCHY_ROOT="${OMARCHY_PATH:-/usr/share/omarchy}"
 # Os coletores do Omarchy leem os.environ["OMARCHY_PATH"] sem valor padrão. A
 # sessão gráfica (uwsm) e o systemd do usuário têm a variável, mas um pane do
