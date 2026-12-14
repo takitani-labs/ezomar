@@ -104,7 +104,7 @@ tropa: helper do skill tropadobolsonaro (worktree + aba do herdr + dinossauro po
   tropa prompt <run> <tarefa> [--exec] <texto>
   tropa read <run> <tarefa> [--lines <n>]
   tropa changes <run> <tarefa> [--scope "<glob> <glob>..."]
-  tropa status <run> [tarefa] [--json]
+  tropa status <run> [tarefa] [--json] [--active]
   tropa slots <run>
   tropa board <run>
   tropa mark <run> <tarefa> <fase> [--note <texto>]
@@ -1569,12 +1569,13 @@ lane_files() {
 }
 
 cmd_status() {
-  [ $# -ge 1 ] || die "uso: tropa status <run> [tarefa] [--json]"
-  local run="$1" only="" json=0
+  [ $# -ge 1 ] || die "uso: tropa status <run> [tarefa] [--json] [--active]"
+  local run="$1" only="" json=0 active=0
   shift
   while [ $# -gt 0 ]; do
     case "$1" in
       --json) json=1; shift ;;
+      --active) active=1; shift ;;
       *) only="$1"; shift ;;
     esac
   done
@@ -1583,6 +1584,12 @@ cmd_status() {
   while IFS= read -r task; do
     [ -n "$task" ] || continue
     if [ -n "$only" ] && [ "$task" != "$only" ]; then continue; fi
+    # --active: uma tarefa que o `tropa clean` já encerrou (worktree removida,
+    # aba fechada) sai do placar. Numa run longa elas viram a maioria das linhas.
+    if [ "$active" = 1 ] && [ "$(tget "$run" "$task" '.cleaned != null')" = true ] \
+      && [ ! -d "$(tget "$run" "$task" '.worktree')" ]; then
+      continue
+    fi
     live=""
     step_agent="$(tget "$run" "$task" '.step.agent')"
     if uses_herdr "$run" && [ "$(tget "$run" "$task" '.step.mode')" = agent ]; then
@@ -1886,7 +1893,7 @@ cmd_board() {
       phrase="$(meme_pick catchphrases "$i")"
       printf '\033[H\033[2J'
       printf '%s  |  run %s  |  %s\n\n' "$label" "$run" "$phrase"
-      cmd_status "$run" || true
+      cmd_status "$run" --active || true
       printf '\n%s\n' "$footer"
       i=$((i + 1))
       sleep "$secs"
@@ -1908,7 +1915,7 @@ cmd_board() {
     if [ $((f % frames_per_refresh)) -eq 0 ]; then
       [ "$(st "$run" '.closed')" != true ] || break
       phrase="$(meme_pick catchphrases "$i")"
-      rows="$(cmd_status "$run" --json 2>/dev/null || echo '[]')"
+      rows="$(cmd_status "$run" --active --json 2>/dev/null || echo '[]')"
       table="$(status_table "$rows" 2>/dev/null || true)"
       i=$((i + 1))
       SCENE_RESIZED=1

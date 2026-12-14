@@ -370,6 +370,9 @@ jq -e '.kept | map(.task) | index("cs-027") != null' >/dev/null <<<"$down" || fa
 grep -q '^workspace close wT$' "$HERDR_LOG" || fail "workspace da run não foi fechado"
 grep -q '^workspace focus' "$HERDR_LOG" && fail "down mexeu no foco com o Andre em outro workspace"
 [ "$(jq -r '.closed' "$S")" = true ] || fail "run não ficou encerrada"
+"$TROPA" status t1 --json | jq -e 'map(.task) | index("ds-077") != null' >/dev/null || fail "status --json deixou de listar a tarefa limpa"
+"$TROPA" status t1 --active --json | jq -e 'map(.task) | (index("ds-077") == null and index("cs-027") != null)' >/dev/null \
+  || fail "status --active não tirou só a tarefa limpa do placar"
 "$TROPA" deploy t1 nova --dino codex-exato --spec "$TMP/spec.md" >/dev/null 2>&1 && fail "deploy abriu lane numa run encerrada"
 [ -e "$TMP/repos/.tropa-worktrees/proj-nova" ] && fail "deploy numa run encerrada criou worktree"
 "$TROPA" up t1 --repo "$P" >/dev/null 2>&1 && fail "up reabriu uma run encerrada"
