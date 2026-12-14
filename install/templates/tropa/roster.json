@@ -196,7 +196,7 @@
       "kind": "kimi",
       "auth": "$HOME/.kimi-code/credentials",
       "usage": "ezomar-ai-usagebar-kimi.json",
-      "model": "kimi-code/k3",
+      "model": "kimi-code/k3.1-pro",
       "effort": {
         "exec": "high",
         "hard": "high",
@@ -244,7 +244,7 @@
       "kind": "kimi",
       "auth": "$HOME/.kimi-code-profiles/personal/credentials",
       "usage": "ezomar-ai-usagebar-kimi-personal.json",
-      "model": "kimi-code/k3",
+      "model": "kimi-code/k3.1-pro",
       "effort": {
         "exec": "high",
         "hard": "high",
