@@ -65,7 +65,7 @@
         }
       ],
       "auth": "$HOME/.codex-profiles/exato/auth.json",
-      "usage": "codex-exato.json",
+      "usage": "codex.json",
       "model": "gpt-6-astra",
       "effort": {
         "exec": "high",
@@ -135,7 +135,7 @@
         }
       ],
       "auth": "$HOME/.codex-profiles/personal/auth.json",
-      "usage": "codex.json",
+      "usage": "codex-personal.json",
       "model": "gpt-6-astra",
       "effort": {
         "exec": "high",

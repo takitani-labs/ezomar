@@ -165,8 +165,10 @@ mkdir -p "$HOME/.config/muse" "$HOME/.kimi-code" "$HOME/.codex-profiles/exato" "
 : >"$HOME/.kimi-code/credentials"
 : >"$HOME/.codex-profiles/exato/auth.json"
 : >"$HOME/.codex-profiles/personal/auth.json"
-echo '{"limits":[{"label":"Weekly","percent":0.95}]}' >"$TROPA_USAGE_DIR/codex.json"
-echo '{"limits":[{"label":"Weekly","percent":0.10}]}' >"$TROPA_USAGE_DIR/codex-exato.json"
+# codex.json é o registro nativo do Omarchy, da conta para onde o ~/.codex aponta
+# (a Exato); a pessoal vem do ezomar como codex-personal.json.
+echo '{"limits":[{"label":"Weekly","percent":0.95}]}' >"$TROPA_USAGE_DIR/codex-personal.json"
+echo '{"limits":[{"label":"Weekly","percent":0.10}]}' >"$TROPA_USAGE_DIR/codex.json"
 
 roster="$("$TROPA" roster --json)"
 [ "$(jq -r '.[] | select(.dino == "muse") | .state' <<<"$roster")" = ok ] || fail "muse logado não ficou ok"

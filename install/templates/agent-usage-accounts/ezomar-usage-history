@@ -14,7 +14,7 @@ semanal que fechou em 15% é dinheiro parado; vários que bateram 90% pedem mais
 plano, não menos.
 
 Uso:
-  ezomar-usage-history snapshot [--dir PASTA] [--at ISO8601 --source NOME]
+  ezomar-usage-history snapshot [--dir PASTA] [--at ISO8601 --source NOME] [--codex-profile PERFIL]
   ezomar-usage-history report [--days N] [--json]
 
 --dir e --at existem para reconstruir o passado a partir de cópias antigas da
@@ -101,7 +101,31 @@ def hidden_providers() -> set[str]:
     return hidden
 
 
-def read_records(folder: Path) -> list[dict]:
+def account_key(stem: str, live: bool, codex_profile: str | None = None) -> str | None:
+    """O registro nativo "codex" é da conta para onde o ~/.codex aponta, e essa
+    conta muda (passou da pessoal para a Exato em 14/12/2026). Guardado como
+    "codex", o histórico emendaria duas contas numa série só. Ele vira
+    codex-<perfil>, a mesma chave dos registros que o ezomar publica para as
+    outras contas. Na leitura ao vivo o perfil vem do link. Numa pasta antiga
+    passada em --dir o link de hoje não diz de quem ela era: vale o
+    --codex-profile, e sem ele o registro fica de fora (None)."""
+    if stem != "codex":
+        return stem
+    if codex_profile:
+        return f"codex-{codex_profile}"
+    if not live:
+        return None
+    profiles = HOME / ".codex-profiles"
+    try:
+        target = (HOME / ".codex").resolve(strict=True)
+        if target.parent == profiles.resolve(strict=True):
+            return f"codex-{target.name}"
+    except OSError:
+        pass
+    return stem
+
+
+def read_records(folder: Path, live: bool = False, codex_profile: str | None = None) -> list[dict]:
     hidden = hidden_providers()
     out = []
     for path in sorted(folder.glob("*.json")):
@@ -128,8 +152,20 @@ def read_records(folder: Path) -> list[dict]:
         # desde a última virada, justamente o que este histórico quer pegar.
         if not limits:
             continue
-        out.append({"file": path.stem, "id": rec.get("id") or path.stem,
-                    "name": rec.get("name") or path.stem,
+        key = account_key(path.stem, live, codex_profile)
+        if key is None:
+            print(f"{path.name}: sem --codex-profile não dá para saber de qual conta Codex "
+                  "era esta pasta; ficou de fora", file=sys.stderr)
+            continue
+        if key != path.stem and (folder / f"{key}.json").exists():
+            # A conta já tem registro próprio na pasta; contar os dois dobraria.
+            continue
+        # O nome nativo, "Codex", não diz de qual conta é; o rótulo do perfil
+        # diz, e é o mesmo que o ezomar dá às abas das outras contas.
+        name = (key.split("-", 1)[1].replace("-", " ").title() if key != path.stem
+                else rec.get("name") or path.stem)
+        out.append({"file": key, "id": rec.get("id") or path.stem,
+                    "name": name,
                     "tier": rec.get("tierLabel") or "",
                     "updatedAt": rec.get("updatedAt"), "limits": limits})
     return out
@@ -150,7 +186,7 @@ def cmd_snapshot(args) -> int:
     except (OSError, ValueError):
         last = {}
     lines = []
-    for rec in read_records(folder):
+    for rec in read_records(folder, live=not args.dir, codex_profile=args.codex_profile):
         key = rec["file"]
         sig = json.dumps([rec["tier"], rec["limits"]], sort_keys=True)
         prev = last.get(key) or {}
@@ -318,6 +354,8 @@ def main() -> int:
     s.add_argument("--dir")
     s.add_argument("--at")
     s.add_argument("--source", help="marca a origem de uma foto reconstruída (ex.: borg)")
+    s.add_argument("--codex-profile", help="de qual conta era o codex.json da pasta (ex.: personal, "
+                   "para fotos de antes de 14/12/2026)")
     r = sub.add_parser("report", help="resume o histórico por conta e por janela")
     r.add_argument("--days", type=int, default=30)
     r.add_argument("--json", action="store_true")
