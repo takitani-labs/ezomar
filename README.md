@@ -133,7 +133,7 @@ Rodam em ordem de nome, e a numeração importa.
 | `61-ai-usagebar.sh` | instala só o binário ai-usagebar, usado como backend de quotas pelo painel nativo |
 | `62-cliproxyapi-exato.sh` | cria a segunda instância do CLIProxyAPI para a conta Codex de trabalho |
 | `62-omarchy-plugins.sh` | restaura os plugins de usuário do omarchy-shell listados em `EZOMAR_OMARCHY_PLUGINS` (clone git ou cópia de um built-in) |
-| `64-codex-profiles.sh` | separa as contas do Codex CLI por `CODEX_HOME` e compartilha a configuração. Quando `~/.codex` é uma pasta de verdade e o perfil padrão já existe (o chezmoi cria um, o Codex cria a outra), mescla no perfil só o que falta nele e guarda o original em `~/.codex.bak-ezomar-<data>` |
+| `64-codex-profiles.sh` | separa as contas do Codex CLI por `CODEX_HOME` e compartilha a configuração. O `~/.codex` aponta para a conta Exato (`EZOMAR_CODEX_DEFAULT`), a do `codex` sem sufixo; a pessoal abre com `codexp`. Um `~/.codex` que ainda é pasta de verdade é o home antigo, da conta pessoal (`EZOMAR_CODEX_LEGACY_PROFILE`): vai para esse perfil, e se ele já existe (o chezmoi cria um, o Codex cria a outra) mescla só o que falta e guarda o original em `~/.codex.bak-ezomar-<data>` |
 | `64-kimi-profiles.sh` | cria uma pasta por conta extra do Kimi Code CLI (`KIMI_CODE_HOME`); a padrão fica em `~/.kimi-code` |
 | `65-agents-mcp.sh` | registra o MCP `chrome-devtools` (Chrome do dia a dia via CDP) no Codex, Gemini, Antigravity, Grok, pi, Copilot e opencode, depois dos módulos que instalam essas CLIs; o 42 cobre o Claude |
 | `65-agents-skills.sh` | instala `ezomar-sync-skills` e espelha os skills compartilhados de `~/.claude/skills` (brand, recon, triad, escadinha, etc.) para todos os perfis do Codex, Gemini/Antigravity, Kimi Code, pi e `~/.agents/skills`, sem sobrescrever symlinks nem pastas locais |
@@ -396,7 +396,7 @@ isso o nome padrão é curto, só o rótulo do perfil, e dá para escolher quais
 contas viram aba:
 
 ```bash
-EZOMAR_AGENT_PROFILES="team-max papi-max exato" ezomar-agent-usage-accounts
+EZOMAR_AGENT_PROFILES="team-max papi-max personal" ezomar-agent-usage-accounts
 EZOMAR_AGENT_NAME_LONG=true ezomar-agent-usage-accounts   # devolve o prefixo do vendor
 ```
 

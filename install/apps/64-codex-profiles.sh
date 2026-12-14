@@ -9,23 +9,39 @@ set -euo pipefail
 # O snippet zsh já vem do chezmoi e não é escrito aqui.
 
 PROFILES="${EZOMAR_CODEX_PROFILES:-personal exato}"
-DEFAULT_PROFILE="${EZOMAR_CODEX_DEFAULT:-personal}"
+# A conta que o ~/.codex aponta, ou seja, a do `codex` sem sufixo. É a Exato,
+# como no Kimi (kimi Exato, kimip pessoal); a pessoal abre com `codexp`.
+DEFAULT_PROFILE="${EZOMAR_CODEX_DEFAULT:-exato}"
+# A conta dona do ~/.codex antigo, de antes de existirem perfis: o login daquele
+# diretório era o pessoal. É para lá que ele migra, e os arquivos dele semeiam o
+# shared/. Não acompanha o DEFAULT_PROFILE: migrar o ~/.codex antigo para a
+# Exato poria o login pessoal na pasta da Exato.
+LEGACY_PROFILE="${EZOMAR_CODEX_LEGACY_PROFILE:-personal}"
 ROOT="$HOME/.codex-profiles"
 SHARED="$ROOT/shared"
 SHARED_ITEMS=(config.toml hooks.json plugins memories)
 SNIPPET="$HOME/.config/zsh/codex-profiles.zsh"
 
-profile_is_listed=false
-for profile in $PROFILES; do
-  if [ "$profile" = "$DEFAULT_PROFILE" ]; then
-    profile_is_listed=true
-    break
+# O legado só precisa existir quando há um ~/.codex de verdade para migrar; uma
+# máquina com uma conta só (EZOMAR_CODEX_PROFILES=personal e
+# EZOMAR_CODEX_DEFAULT=personal) continua valendo.
+required_profiles=("$DEFAULT_PROFILE")
+if [ -d "$HOME/.codex" ] && [ ! -L "$HOME/.codex" ]; then
+  required_profiles+=("$LEGACY_PROFILE")
+fi
+for wanted in "${required_profiles[@]}"; do
+  profile_is_listed=false
+  for profile in $PROFILES; do
+    if [ "$profile" = "$wanted" ]; then
+      profile_is_listed=true
+      break
+    fi
+  done
+  if [ "$profile_is_listed" != true ]; then
+    echo "[ezomar][codex-profiles] Perfil '$wanted' não está em: $PROFILES" >&2
+    exit 1
   fi
 done
-if [ "$profile_is_listed" != true ]; then
-  echo "[ezomar][codex-profiles] Perfil padrão '$DEFAULT_PROFILE' não está em: $PROFILES" >&2
-  exit 1
-fi
 
 # Reparo, antes de qualquer coisa: um .json compartilhado de zero byte NÃO é JSON
 # válido, e quem for lê-lo morre em "EOF while parsing a value at line 1 column
@@ -109,12 +125,12 @@ drop_stale() {
   fi
 }
 
-# $1 é um item compartilhado do perfil padrão já ligado a shared/? É o único
+# $1 é um item compartilhado do perfil legado já ligado a shared/? É o único
 # symlink de destino que a mescla atravessa: ali gravar em shared/ é a intenção.
 is_shared_link() {
   local item
   for item in "${SHARED_ITEMS[@]}"; do
-    if [ "$1" = "$ROOT/$DEFAULT_PROFILE/$item" ] && [ -L "$1" ] &&
+    if [ "$1" = "$ROOT/$LEGACY_PROFILE/$item" ] && [ -L "$1" ] &&
       [ "$(readlink "$1")" = "$SHARED/$item" ]; then
       return 0
     fi
@@ -206,10 +222,10 @@ merge_missing() {
 }
 
 if [ -d "$HOME/.codex" ] && [ ! -L "$HOME/.codex" ]; then
-  if [ ! -e "$ROOT/$DEFAULT_PROFILE" ] && [ ! -L "$ROOT/$DEFAULT_PROFILE" ]; then
-    echo "[ezomar][codex-profiles] Migrando ~/.codex para $ROOT/$DEFAULT_PROFILE..."
-    mv "$HOME/.codex" "$ROOT/$DEFAULT_PROFILE"
-  elif [ -d "$ROOT/$DEFAULT_PROFILE" ]; then
+  if [ ! -e "$ROOT/$LEGACY_PROFILE" ] && [ ! -L "$ROOT/$LEGACY_PROFILE" ]; then
+    echo "[ezomar][codex-profiles] Migrando ~/.codex para $ROOT/$LEGACY_PROFILE..."
+    mv "$HOME/.codex" "$ROOT/$LEGACY_PROFILE"
+  elif [ -d "$ROOT/$LEGACY_PROFILE" ]; then
     # Máquina recém-instalada: o chezmoi já criou o perfil e o Codex CLI (ou
     # outro módulo) já criou um ~/.codex de verdade, com skills/, tmp/ e locks.
     # Os dois têm conteúdo, então mescla em vez de recusar. A cópia vem antes do
@@ -220,18 +236,18 @@ if [ -d "$HOME/.codex" ] && [ ! -L "$HOME/.codex" ]; then
       echo "[ezomar][codex-profiles] $aside já existe; rode de novo em um segundo." >&2
       exit 1
     fi
-    echo "[ezomar][codex-profiles] ~/.codex é um diretório e $ROOT/$DEFAULT_PROFILE já existe; mesclando sem sobrescrever..."
-    merge_missing "$HOME/.codex" "$ROOT/$DEFAULT_PROFILE"
+    echo "[ezomar][codex-profiles] ~/.codex é um diretório e $ROOT/$LEGACY_PROFILE já existe; mesclando sem sobrescrever..."
+    merge_missing "$HOME/.codex" "$ROOT/$LEGACY_PROFILE"
     mv -- "$HOME/.codex" "$aside"
     echo "[ezomar][codex-profiles] ~/.codex original guardado em $aside (o que já existia no perfil foi mantido)."
   else
-    echo "[ezomar][codex-profiles] $ROOT/$DEFAULT_PROFILE existe e não é um diretório; não vou sobrescrever." >&2
+    echo "[ezomar][codex-profiles] $ROOT/$LEGACY_PROFILE existe e não é um diretório; não vou sobrescrever." >&2
     exit 1
   fi
 fi
 
 for item in "${SHARED_ITEMS[@]}"; do
-  src="$ROOT/$DEFAULT_PROFILE/$item"
+  src="$ROOT/$LEGACY_PROFILE/$item"
   if [ -e "$src" ] && [ ! -L "$src" ]; then
     if [ -e "$SHARED/$item" ]; then
       backup="${src}.bak-ezomar-$STAMP"
@@ -271,7 +287,7 @@ for profile in $PROFILES; do
   for item in "${SHARED_ITEMS[@]}"; do
     target="$ROOT/$profile/$item"
     if [ -e "$target" ] && [ ! -L "$target" ]; then
-      # Item de verdade num perfil que não é o padrão (outro módulo escreveu ali
+      # Item de verdade num perfil que não é o legado (outro módulo escreveu ali
       # antes deste rodar): sai do caminho, não é apagado.
       mv -- "$target" "$target.bak-ezomar-$STAMP"
       echo "[ezomar][codex-profiles] $profile: $item próprio movido para $target.bak-ezomar-$STAMP; vale o compartilhado."
@@ -288,7 +304,15 @@ for profile in $PROFILES; do
 done
 
 if [ -L "$HOME/.codex" ] && [ "$(readlink "$HOME/.codex")" != "$ROOT/$DEFAULT_PROFILE" ]; then
-  rm -- "$HOME/.codex"
+  current="$(readlink "$HOME/.codex")"
+  # Trocar o padrão para uma conta ainda sem login deixaria o `codex` sem
+  # sufixo deslogado enquanto a outra conta funciona. Fica como está até o
+  # login; a próxima execução troca.
+  if [ ! -f "$ROOT/$DEFAULT_PROFILE/auth.json" ] && [ -f "$current/auth.json" ]; then
+    echo "[ezomar][codex-profiles] ~/.codex continua em $current: $DEFAULT_PROFILE ainda não tem login (CODEX_HOME=$ROOT/$DEFAULT_PROFILE codex login, depois rode de novo)." >&2
+  else
+    rm -- "$HOME/.codex"
+  fi
 fi
 if [ ! -e "$HOME/.codex" ]; then
   ln -s "$ROOT/$DEFAULT_PROFILE" "$HOME/.codex"

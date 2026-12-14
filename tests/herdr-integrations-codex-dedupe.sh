@@ -5,7 +5,7 @@ ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
 TMP="$(mktemp -d "$ROOT/.herdr-dedupe-test.XXXXXX")"
 trap 'rm -rf -- "$TMP"' EXIT
 fail() { echo "FALHOU: $*" >&2; exit 1; }
-export HOME="$TMP/home com espaço" EZOMAR_CODEX_DEFAULT=personal
+export HOME="$TMP/home com espaço" EZOMAR_CODEX_HOOK_PROFILE=personal
 unset CODEX_HOME
 export HERDR_TEST_LOG="$TMP/herdr.log"
 mkdir -p "$TMP/bin" "$HOME/.codex-profiles/"{shared,personal,exato}

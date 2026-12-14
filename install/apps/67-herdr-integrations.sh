@@ -24,7 +24,11 @@ install_integration() { # $1=rótulo, resto=comando
 }
 
 CODEX_ROOT="$HOME/.codex-profiles"
-CODEX_DEFAULT="${EZOMAR_CODEX_DEFAULT:-personal}"
+# O perfil de onde o hooks.json compartilhado chama o herdr-agent-state.sh. Não é
+# a conta padrão do ~/.codex (essa o módulo 64 escolhe, e hoje é a Exato): o
+# script existe igual nas duas contas, e mudar este caminho faria toda conta
+# confiar no hook de novo, porque o Codex guarda a confiança pelo caminho.
+CODEX_HOOK_PROFILE="${EZOMAR_CODEX_HOOK_PROFILE:-personal}"
 
 # One entry in the shared hooks.json serves every account. A herdr install run
 # with another CODEX_HOME (~/.codex, another profile) appends its own group, and
@@ -33,7 +37,7 @@ CODEX_DEFAULT="${EZOMAR_CODEX_DEFAULT:-personal}"
 # whole groups made of herdr state hooks are removed; mixed groups and the
 # other events keep their content and order.
 dedupe_codex_hooks() (
-  local source="$CODEX_ROOT/$CODEX_DEFAULT/hooks.json"
+  local source="$CODEX_ROOT/$CODEX_HOOK_PROFILE/hooks.json"
   local real tmp removed backup definitions
   [ -e "$source" ] || return 0
   real="$(readlink -f -- "$source")" || return 1
@@ -56,7 +60,7 @@ dedupe_codex_hooks() (
       paths as $p | ($p | length) > 0 and all($p[]; . != null and . != $default);
 JQ
   )
-  if ! jq -s --arg default "$CODEX_ROOT/$CODEX_DEFAULT/herdr-agent-state.sh" "$definitions"'
+  if ! jq -s --arg default "$CODEX_ROOT/$CODEX_HOOK_PROFILE/herdr-agent-state.sh" "$definitions"'
     if length != 1 then error("esperado um único documento JSON") else .[0] end
     | if (.hooks | has("SessionStart") | not) then .
       elif (.hooks.SessionStart | type) != "array" then
@@ -77,7 +81,7 @@ JQ
   removed="$(jq -s '((.[0].hooks.SessionStart // []) | length) -
                       ((.[1].hooks.SessionStart // []) | length)' "$real" "$tmp")" || return 1
   [ "$removed" -gt 0 ] || return 0
-  if ! jq -e --arg default "$CODEX_ROOT/$CODEX_DEFAULT/herdr-agent-state.sh" "$definitions"'
+  if ! jq -e --arg default "$CODEX_ROOT/$CODEX_HOOK_PROFILE/herdr-agent-state.sh" "$definitions"'
     [.hooks.SessionStart[] | select(default_group)] | length == 1
   ' "$tmp" >/dev/null; then
     echo "[ezomar/herdr-integrations] Codex: validação falhou (esperado exatamente um grupo herdr padrão); original preservado." >&2
@@ -101,9 +105,9 @@ JQ
 
 # hooks.json and config.toml are shared by the Codex profiles. Install one hook
 # at the stable default-profile path; both accounts execute that shared entry.
-if [ -d "$CODEX_ROOT/$CODEX_DEFAULT" ]; then
-  install_integration "Codex ($CODEX_DEFAULT; hooks shared by every account)" \
-    env CODEX_HOME="$CODEX_ROOT/$CODEX_DEFAULT" herdr integration install codex
+if [ -d "$CODEX_ROOT/$CODEX_HOOK_PROFILE" ]; then
+  install_integration "Codex ($CODEX_HOOK_PROFILE; hooks shared by every account)" \
+    env CODEX_HOME="$CODEX_ROOT/$CODEX_HOOK_PROFILE" herdr integration install codex
   dedupe_codex_hooks || FAILED+=("Codex (deduplicação dos hooks)")
 elif [ -d "$HOME/.codex" ]; then
   install_integration "Codex (default home)" \
