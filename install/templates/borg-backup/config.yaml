@@ -83,7 +83,7 @@ exclude_patterns:
   - /home/opik/.cargo/registry
   - /home/opik/.nuget/packages
   - /home/opik/.npm
-  - /home/opik/go/pkg
+  - /home/opik/.local/share/go/pkg
   # Runtime e pacote baixado, que um comando refaz: `mise install` e o primeiro
   # `dotnet restore`. Sao 7,4 GB e nenhum byte deles e trabalho de ninguem.
   - /home/opik/.local/share/mise

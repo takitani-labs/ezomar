@@ -224,7 +224,7 @@ propósito, e copiar do disco velho só economiza download.
 | `.config/google-chrome` (`Service Worker`, `IndexedDB/http*`, caches), `.mozilla/firefox/*/storage/default/*/cache` | 3,4 GB | o navegador; o resto de cada perfil vai no tarball |
 | `.local/share/voxtype`, `.local/share/ollama-app` | 1,3 GB | módulos 49 e 53 baixam modelo e binário |
 | `.vscode`, `.config/Code`, `.config/obsidian` | 1,7 GB | extensões e cache do VS Code (o `settings.json` tem 1 KB) e o pacote que o Obsidian baixa |
-| `.dotnet-sdk`, `.local/share/dotnet`, `.templateengine`, `.local/share/uv`, `.venvs`, `google-cloud-sdk`, `.local/share/nvim`, `.duckdb`, `.local/share/nsz` | 1,5 GB | mise, módulo 59, o gerenciador de plugins do nvim, `INSTALL` do duckdb, clone e venv do nsz |
+| `.dotnet-sdk`, `.local/share/dotnet`, `.templateengine`, `.local/share/uv`, `.venvs`, `.local/share/google-cloud-sdk`, `.local/share/nvim`, `.duckdb`, `.local/share/nsz` | 1,5 GB | mise, módulo 59, o gerenciador de plugins do nvim, `INSTALL` do duckdb, clone e venv do nsz |
 | `.local/share/opencode/snapshot`, `.local/share/terraform-state/*/.terraform` | 2,0 GB | o opencode e o `terraform init` |
 | `.claude/plugins`, `.claude-profiles/*/plugins`, `.grok/{bin,bundled,vendor,marketplace-cache}`, `.kimi-code/bin`, `.opencode`, `.config/opencode/node_modules`, `.local/share/gogcli`, `.impeccable/bin` | 1,0 GB | módulos 40 e 58 e o próprio CLI na primeira execução |
 | `.local/bin/muse-bin-*`, `.local/bin/uv`, `.local/bin/uvx`, `.local/bin/gog.v0.41.0.bak`, `.local/bin/herdr-0.9.5-upstream` | 0,6 GB | o launcher do muse e o mise; o `.bak` é cópia antiga e o herdr upstream é um release que se baixa de novo |
