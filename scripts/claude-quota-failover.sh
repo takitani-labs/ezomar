@@ -69,6 +69,25 @@ notify() {
 
 key() { printf '%s' "$1" | tr -c 'A-Za-z0-9_-' '_'; }
 
+# A sessão que o herdr diz estar no pane. Vazio quando não sabe.
+pane_session() {
+  herdr pane get "$1" 2>/dev/null | python3 -c 'import json,sys
+try: print(((json.load(sys.stdin)["result"]["pane"] or {}).get("agent_session") or {}).get("value") or "")
+except Exception: print("")' 2>/dev/null
+}
+
+# A sessão que esgotou precisa ser a que está no pane. Uma sessão em background
+# (`claude --bg`, a "cópia" que o Claude Code oferece ao trocar de conta) roda
+# no daemon do perfil, e o daemon herda o HERDR_PANE_ID do pane onde nasceu: em
+# 17/12 uma cópia esgotada mandou trocar um pane que rodava outra conversa, em
+# outra conta, no meio de um Workflow. Sem dado do herdr, segue como antes.
+owns_pane() { # <pane> <sessão>
+  local seen
+  [ -n "$2" ] || return 0
+  seen="$(pane_session "$1")"
+  [ -z "$seen" ] || [ "$seen" = "$2" ]
+}
+
 # Idade em minutos de um arquivo; enorme quando ele não existe.
 age_min() {
   local mtime
@@ -109,6 +128,12 @@ except Exception: print("")' 2>/dev/null)"
     exit 0
   fi
 
+  # De novo depois da espera: em três minutos a pessoa pode ter trocado na mão.
+  if ! owns_pane "$pane" "$session_id"; then
+    note "o pane $pane não está mais com a sessão $session_id; nada a trocar"
+    exit 0
+  fi
+
   note "migrando a sessão $session_id de $current para $target"
   if HERDR_PANE_ID="$pane" HERDR_SWITCH_PROFILE="$target" "$SWITCH" >>"$LOG" 2>&1; then
     rm -f "$stamp"
@@ -146,6 +171,11 @@ account="$(key "$current")"
 # A conta esgotou: isto vale para todas as sessões dela, então marca antes de
 # qualquer saída antecipada.
 touch "$STATE/esgotada-$account"
+
+if ! owns_pane "$HERDR_PANE_ID" "$session_id"; then
+  note "a sessão $session_id não é a do pane $HERDR_PANE_ID (background ou filho); nada a trocar"
+  exit 0
+fi
 
 skey="$(key "${session_id:-$HERDR_PANE_ID}")"
 [ "$(age_min "$STATE/failover-sessao-$skey.stamp")" -lt "$COOLDOWN_MIN" ] && exit 0

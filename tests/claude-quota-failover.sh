@@ -19,7 +19,7 @@ cp "$ROOT/scripts/claude-quota-failover.sh" "$HOOK"
 fail() { echo "FALHOU: $*" >&2; exit 1; }
 
 BIN="$TMP/bin"
-mkdir -p "$BIN" "$TMP/home/.config/ezomar" "$TMP/panes"
+mkdir -p "$BIN" "$TMP/home/.config/ezomar" "$TMP/panes" "$TMP/sessions"
 export HOME="$TMP/home"
 export XDG_STATE_HOME="$TMP/state"
 STATE="$XDG_STATE_HOME/ezomar"
@@ -30,7 +30,8 @@ cat >"$BIN/herdr" <<EOF
 #!/usr/bin/env bash
 [ "\$1 \$2" = "pane get" ] || exit 1
 status="\$(cat "$TMP/panes/\$3" 2>/dev/null || echo idle)"
-printf '{"result":{"pane":{"agent_status":"%s"}}}\n' "\$status"
+session="\$(cat "$TMP/sessions/\$3" 2>/dev/null)"
+printf '{"result":{"pane":{"agent_status":"%s","agent_session":{"value":"%s"}}}}\n' "\$status" "\$session"
 EOF
 
 # Switcher falso: registra pane e destino.
@@ -130,7 +131,27 @@ echo idle >"$TMP/panes/p8"
 wait_workers
 [ "$(grep -c '^p8 ' "$TMP/switched")" = 1 ] || fail "o pane p8 foi trocado $(grep -c '^p8 ' "$TMP/switched") vezes"
 
-# 6. Sem destino: avisa uma vez por conta, mas cada sessão continua tentando.
+# 6. Uma sessão em background herda o HERDR_PANE_ID do pane onde o daemon
+# nasceu. Esgotar nela marca a conta, mas não mexe no pane, que roda outra.
+: >"$TMP/switched"
+echo "personal-max" >"$TMP/accounts"
+echo s9-pane >"$TMP/sessions/p9"
+hook kimi s9-bg p9
+wait_workers
+[ -s "$TMP/switched" ] && fail "trocou o pane p9 por causa de uma sessão que não era dele"
+[ -f "$STATE/esgotada-kimi" ] || fail "a conta da sessão em background não foi marcada"
+
+# 7. A pessoa troca na mão enquanto o worker espera: ele não troca de novo.
+echo working >"$TMP/panes/p10"
+echo s10 >"$TMP/sessions/p10"
+hook kimi s10 p10
+sleep 0.3
+echo s10-nova >"$TMP/sessions/p10"
+echo idle >"$TMP/panes/p10"
+wait_workers
+[ -s "$TMP/switched" ] && fail "trocou o p10 depois de a pessoa já ter trocado"
+
+# 8. Sem destino: avisa uma vez por conta, mas cada sessão continua tentando.
 : >"$TMP/notified"
 : >"$TMP/accounts"
 hook team s6 p6
