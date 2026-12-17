@@ -131,6 +131,11 @@ exclude_patterns:
   # Sockets e arquivos vivos: o borg avisa que não conseguiu ler e polui o log
   # com falha que não é falha.
   - /home/opik/.local/share/herdr/*.sock
+  # Socket do Postgres e o .lock dele. Um Postgres de contêiner que monta a
+  # pasta de socket dentro de um repo deixa o .lock com o uid do contêiner
+  # (70 no alpine) e modo 600; o borg sai com 105 e o backup inteiro conta
+  # como falha (17/12/2026, datajud-wt/trf5-discovery/debug/trf5/pg).
+  - '**/.s.PGSQL.*'
 
 # `dist`, `build` e os `bin/` genéricos continuam DENTRO de propósito: esses
 # nomes, sozinhos, aparecem em repositório onde guardam conteúdo de verdade, e o
