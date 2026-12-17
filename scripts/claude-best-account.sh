@@ -33,12 +33,14 @@ FLOOR="${CLAUDE_BEST_FLOOR:-0.10}"
 MAX_AGE_MIN="${CLAUDE_BEST_MAX_AGE_MIN:-15}"
 
 # Excluir a conta que acabou de bater no limite: sem isto o failover devolve a
-# mesma e o troca-troca não sai do lugar.
+# mesma e o troca-troca não sai do lugar. Repetível: o failover também tira as
+# contas que esgotaram há pouco, porque o dado de cota delas pode ainda não ter
+# visto o limite.
 EXCLUDE=""
 MODE="pick"
 while [ "$#" -gt 0 ]; do
   case "$1" in
-    --exclude) EXCLUDE="${2:-}"; shift 2 ;;
+    --exclude) EXCLUDE="${EXCLUDE:+$EXCLUDE,}${2:-}"; shift 2 ;;
     *) break ;;
   esac
 done
@@ -80,7 +82,7 @@ USAGE_DIR = os.environ["USAGE_DIR"]
 PROFILE_DIR = os.environ["PROFILE_DIR"]
 FLOOR = float(os.environ["FLOOR"])
 MODE = os.environ["MODE"]
-EXCLUDE = os.environ.get("EXCLUDE") or ""
+EXCLUDE = {name for name in (os.environ.get("EXCLUDE") or "").split(",") if name}
 now = datetime.now(timezone.utc)
 
 
@@ -123,7 +125,7 @@ for path in sorted(glob.glob(os.path.join(USAGE_DIR, "claude*.json"))):
     if not provider.startswith("claude-"):
         continue
     profile = provider[len("claude-"):]
-    if profile == EXCLUDE:
+    if profile in EXCLUDE:
         continue
     if not os.path.isdir(os.path.join(PROFILE_DIR, profile)):
         continue

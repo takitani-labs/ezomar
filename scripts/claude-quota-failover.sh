@@ -34,9 +34,29 @@ BEST="${CLAUDE_BEST_BIN:-$HOME/work/repos/takitani-labs/ezomar/scripts/claude-be
 SWITCH="${HERDR_SWITCH_BIN:-$HOME/.local/bin/herdr-switch-agent-profile}"
 STATE="${XDG_STATE_HOME:-$HOME/.local/state}/ezomar"
 LOG="$STATE/quota-failover.log"
-# Depois de uma falha, a conta espera este tempo antes de tentar de novo. É por
-# conta e não por sessão: quem esgota é a conta, e ela fica esgotada por horas.
+# Trava, cooldown e esgotamento têm donos diferentes, e misturar os três foi o
+# bug de 17/12: a trava e o cooldown eram da conta, então a primeira sessão da
+# papi-max que falhou ao trocar segurou a conta por uma hora, e as outras
+# sessões que bateram no limite logo depois nem tentaram.
+#
+#   trava       por pane, que é onde o switcher age. O StopFailure dispara
+#               várias vezes para o mesmo turno, e um claude filho (triad,
+#               tropa) herda o HERDR_PANE_ID do pai; dois workers no mesmo
+#               pane mandariam /exit na sessão que o primeiro acabou de
+#               retomar. Panes diferentes da mesma conta trocam em paralelo.
+#   cooldown    por sessão, e só depois de uma troca que falhou: não insistir
+#               no mesmo pane que acabou de recusar.
+#   esgotada    por conta. Quem esgota é a conta, e ela fica esgotada por
+#               horas; a marca tira a conta da escolha do destino mesmo quando
+#               o dado de cota ainda não viu o limite (a API de uso responde
+#               429 justamente nessa hora).
+#   sem destino por conta, e só segura o AVISO, nunca a tentativa: foi daí que
+#               saíram as quatro notificações de uma noite com tudo esgotado.
 COOLDOWN_MIN="${EZOMAR_QUOTA_FAILOVER_COOLDOWN_MIN:-60}"
+EXHAUSTED_MIN="${EZOMAR_QUOTA_FAILOVER_EXHAUSTED_MIN:-60}"
+# Quanto o worker espera o pane sair de "working". Um Workflow ou agente em
+# background deixa o pane assim depois que o turno morreu; 30s não bastavam.
+IDLE_WAIT_SEC="${EZOMAR_QUOTA_FAILOVER_IDLE_WAIT_SEC:-180}"
 
 mkdir -p "$STATE"
 
@@ -49,6 +69,13 @@ notify() {
 
 key() { printf '%s' "$1" | tr -c 'A-Za-z0-9_-' '_'; }
 
+# Idade em minutos de um arquivo; enorme quando ele não existe.
+age_min() {
+  local mtime
+  mtime="$(stat -c %Y "$1" 2>/dev/null)" || { echo 999999; return; }
+  echo $(( ( $(date +%s) - mtime ) / 60 ))
+}
+
 # =============================================================================
 # worker
 # =============================================================================
@@ -57,20 +84,16 @@ if [ "${1:-}" = "--worker" ]; then
   target="$3"
   session_id="$4"
   pane="$5"
-  account="$(key "$current")"
-  stamp="$STATE/failover-conta-$account.stamp"
+  skey="$(key "${session_id:-$pane}")"
+  stamp="$STATE/failover-sessao-$skey.stamp"
 
-  # Uma troca por conta de cada vez. O StopFailure dispara várias vezes em
-  # sequência para o mesmo turno (quatro em três segundos, no log de 15/09), e
-  # sem isto cada disparo abria seu próprio switcher, todos mandando /exit no
-  # mesmo pane.
-  exec 9>"$STATE/failover-conta-$account.lock"
+  exec 9>"$STATE/failover-pane-$(key "$pane").lock"
   flock -n 9 || exit 0
 
   # Espera o turno terminar de fato. O campo é `agent_status`, o mesmo que o
   # switcher consulta: ler outro nome não dá erro, dá uma espera que nunca espera.
   status=""
-  for _ in $(seq 1 30); do
+  for _ in $(seq 1 "$IDLE_WAIT_SEC"); do
     status="$(herdr pane get "$pane" 2>/dev/null | python3 -c 'import json,sys
 try: print((json.load(sys.stdin)["result"]["pane"] or {}).get("agent_status") or "")
 except Exception: print("")' 2>/dev/null)"
@@ -81,8 +104,8 @@ except Exception: print("")' 2>/dev/null)"
   if [ "$status" = "working" ]; then
     touch "$stamp"
     notify -u critical -a "Claude" "Não consegui trocar de conta" \
-      "$current esgotou, mas o pane não ficou ocioso. Ctrl+B A para trocar na mão."
-    note "pane seguiu em 'working' por 30s; sessão $session_id ficou em $current"
+      "$current esgotou, mas o pane $pane seguiu ocupado por ${IDLE_WAIT_SEC}s (algo rodando em background?). Ctrl+B A nele para trocar na mão."
+    note "pane $pane seguiu em 'working' por ${IDLE_WAIT_SEC}s; sessão $session_id ficou em $current"
     exit 0
   fi
 
@@ -120,27 +143,39 @@ current="$(basename "${CLAUDE_CONFIG_DIR:-}" 2>/dev/null)"
 [ -n "$current" ] && [ "$current" != "." ] || { note "CLAUDE_CONFIG_DIR vazio"; exit 0; }
 
 account="$(key "$current")"
-stamp="$STATE/failover-conta-$account.stamp"
-if [ -f "$stamp" ]; then
-  age_min=$(( ( $(date +%s) - $(stat -c %Y "$stamp" 2>/dev/null || echo 0) ) / 60 ))
-  [ "$age_min" -lt "$COOLDOWN_MIN" ] && exit 0
-fi
+# A conta esgotou: isto vale para todas as sessões dela, então marca antes de
+# qualquer saída antecipada.
+touch "$STATE/esgotada-$account"
 
-# Já tem um worker cuidando desta conta: não empilhar outro.
-if ! flock -n "$STATE/failover-conta-$account.lock" true 2>/dev/null; then
+skey="$(key "${session_id:-$HERDR_PANE_ID}")"
+[ "$(age_min "$STATE/failover-sessao-$skey.stamp")" -lt "$COOLDOWN_MIN" ] && exit 0
+
+# Já tem um worker cuidando deste pane: não empilhar outro.
+if ! flock -n "$STATE/failover-pane-$(key "$HERDR_PANE_ID").lock" true 2>/dev/null; then
   exit 0
 fi
 
-target="$(bash "$BEST" --exclude "$current" 2>/dev/null)"
+# Fora da escolha: a conta atual e toda conta que esgotou há pouco.
+excludes=(--exclude "$current")
+for mark in "$STATE"/esgotada-*; do
+  [ -e "$mark" ] || continue
+  [ "$(age_min "$mark")" -lt "$EXHAUSTED_MIN" ] || continue
+  excludes+=(--exclude "${mark##*/esgotada-}")
+done
+
+target="$(bash "$BEST" "${excludes[@]}" 2>/dev/null)"
 if [ -z "$target" ]; then
-  touch "$stamp"
-  notify -u critical -a "Claude" "Cota esgotada" \
-    "Nenhuma outra conta tem folga agora. A sessão ficou em $current."
+  quiet="$STATE/sem-destino-$account.stamp"
+  if [ "$(age_min "$quiet")" -ge "$COOLDOWN_MIN" ]; then
+    touch "$quiet"
+    notify -u critical -a "Claude" "Cota esgotada" \
+      "Nenhuma outra conta tem folga agora. A sessão ficou em $current."
+  fi
   note "sem conta alternativa com folga; $session_id fica em $current"
   exit 0
 fi
 
-note "cota de $current esgotada; disparando worker para $target"
+note "cota de $current esgotada; disparando worker para $target (sessão $session_id)"
 
 # setsid + fundo: o worker sai da árvore do Claude. É isso que desfaz o impasse,
 # porque o Claude pode encerrar o turno e sair enquanto o worker espera.
