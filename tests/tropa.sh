@@ -36,6 +36,33 @@ chmod +x "$TMP/bin/dotnet"
 printf '#!/usr/bin/env bash\nexit 0\n' >"$TMP/bin/clear"
 chmod +x "$TMP/bin/clear"
 export PATH="$TMP/bin:$PATH"
+# git que morre no meio da leitura, como o real com SIGBUS quando a lane
+# regrava um arquivo grande: solta um pedaço e sai com GIT_BUS_RC (135, morte
+# por sinal) nas próximas GIT_BUS_LEFT chamadas que contêm GIT_BUS_ON; com
+# GIT_BUS_OUT vazio, morre sem imprimir nada. Só entra no PATH de quem pedir.
+mkdir -p "$TMP/gitbus"
+REAL_GIT="$(command -v git)"
+export REAL_GIT GIT_BUS_LEFT="$TMP/gitbus/left"
+cat >"$TMP/gitbus/git" <<'SH'
+#!/usr/bin/env bash
+if [[ -n "${GIT_BUS_ON:-}" && " $* " == *" $GIT_BUS_ON "* ]]; then
+  n="$(cat "$GIT_BUS_LEFT" 2>/dev/null || echo 0)"
+  if [ "$n" -gt 0 ]; then
+    echo $((n - 1)) >"$GIT_BUS_LEFT"
+    out="${GIT_BUS_OUT-partial-output}"
+    [ -z "$out" ] || echo "$out"
+    exit "${GIT_BUS_RC:-135}"
+  fi
+fi
+exec "$REAL_GIT" "$@"
+SH
+chmod +x "$TMP/gitbus/git"
+bus() { # <trecho dos argumentos> <falhas> <comando...>: roda com o git que cai
+  local on="$1" left="$2"
+  shift 2
+  echo "$left" >"$GIT_BUS_LEFT"
+  PATH="$TMP/gitbus:$PATH" GIT_BUS_ON="$on" "$@"
+}
 # Relógio lógico nas esperas de quietude; carga não muda o resultado.
 cat >"$TMP/bin/date" <<'SH'
 #!/usr/bin/env bash
@@ -292,8 +319,11 @@ rv="$("$TROPA" review t1 ds-077)"
 grep '^agent start rex-t1-0-r1 ' "$HERDR_LOG" | grep -qF -- "model_reasoning_effort=max" || fail "revisão não subiu no max (ultra delega a subagentes)"
 [ "$(jq -r '.tasks["ds-077"].phase' "$S")" = review1 ] || fail "revisão não marcou a fase"
 echo "NO FINDINGS" >"$(jq -r '.expect' <<<"$rv")"
-"$TROPA" wait t1 ds-077 --timeout 1000 --close | jq -e '.status == "finished" and .tainted == false' >/dev/null \
-  || fail "revisão limpa não terminou"
+# O diff da impressão digital cai uma vez no fim: a leitura é refeita e a
+# revisão limpa não vira adulterada.
+bus "diff HEAD" 1 "$TROPA" wait t1 ds-077 --timeout 1000 --close | jq -e '.status == "finished" and .tainted == false' >/dev/null \
+  || fail "revisão limpa não terminou (ou um git caído a marcou como adulterada)"
+[ "$(cat "$GIT_BUS_LEFT")" = 0 ] || fail "a impressão digital não passou pelo git que cai"
 grep -q "^tab close $(jq -r '.tab' <<<"$rv")$" "$HERDR_LOG" || fail "--close não fechou a aba da revisão"
 grep -q '^agent send-keys rex-t1-0-r1 ctrl+c' "$HERDR_LOG" || fail "revisor não recebeu ctrl+c antes de fechar"
 
@@ -362,13 +392,42 @@ ch="$("$TROPA" changes t1 ds-077 --scope "fix.txt docs/*")"
 jq -e '.empty == false and (.commits | length) == 1 and (.files | index("fix.txt") != null) and .out_of_scope == []' >/dev/null <<<"$ch" \
   || fail "changes não viu o commit da lane: $ch"
 "$TROPA" changes t1 ds-077 --scope "docs/*" | jq -e '.out_of_scope == ["fix.txt"]' >/dev/null || fail "changes não acusou arquivo fora do escopo"
+# git que cai uma vez: a lista vem inteira na segunda tentativa.
+ch="$(bus "diff --name-only" 1 "$TROPA" changes t1 ds-077 --scope "docs/*")"
+jq -e '.empty == false and (.files | index("fix.txt") != null) and .out_of_scope == ["fix.txt"]' >/dev/null <<<"$ch" \
+  || fail "changes com git caído uma vez não refez a leitura: $ch"
+[ "$(cat "$GIT_BUS_LEFT")" = 0 ] || fail "changes não passou pelo git que cai"
+# git que não volta: três tentativas e erro, nunca lane vazia.
+if ch="$(bus "diff --name-only" 9 "$TROPA" changes t1 ds-077 2>"$TMP/bus.err")"; then
+  fail "changes com git sempre caído saiu com sucesso: $ch"
+fi
+[ -z "$ch" ] || fail "changes com git caído ainda imprimiu um resultado: $ch"
+grep -qi 'não trate a lane como vazia' "$TMP/bus.err" || fail "changes não explicou a falha: $(cat "$TMP/bus.err")"
+[ "$(cat "$GIT_BUS_LEFT")" = 6 ] || fail "changes não tentou 3 vezes com o git morrendo: sobrou $(cat "$GIT_BUS_LEFT")"
+# Erro do próprio git (129, como numa pasta que não é repositório) não passa
+# ao tentar de novo: falha na primeira, sem esperar.
+if GIT_BUS_RC=129 bus "diff --name-only" 9 "$TROPA" changes t1 ds-077 >/dev/null 2>&1; then
+  fail "changes com erro do git saiu com sucesso"
+fi
+[ "$(cat "$GIT_BUS_LEFT")" = 8 ] || fail "changes repetiu um erro do git que não passa: sobrou $(cat "$GIT_BUS_LEFT")"
+st_bus="$(bus "diff --name-only" 9 "$TROPA" status t1 ds-077 --json 2>/dev/null)"
+jq -e '.[0].changed_files == null' >/dev/null <<<"$st_bus" || fail "status contou 0 arquivos com o git caído: $st_bus"
+bus "diff --name-only" 9 "$TROPA" status t1 ds-077 2>/dev/null | grep -qE 'DS-077.* \?$' || fail "status em tabela não mostrou ? com o git caído"
+"$TROPA" status t1 ds-077 --json | jq -e '.[0].changed_files == 1' >/dev/null || fail "status não contou o arquivo da lane"
 git -C "$P" merge -q --ff-only tropa/ds-077
 "$TROPA" mark t1 ds-077 "merged $(git -C "$P" rev-parse --short HEAD)"
+# git que falha ao ver se a worktree está limpa: nada sai, mesmo a mergeada.
+down="$(GIT_BUS_OUT="" GIT_BUS_RC=129 bus "status --porcelain" 99 "$TROPA" down t1 2>/dev/null)"
+[ -d "$WT1" ] || fail "down apagou uma worktree sem o git dizer que estava limpa"
+jq -e '[.kept[] | select(.task == "ds-077")][0].reason == "git-failed" and .cleaned == []' >/dev/null <<<"$down" \
+  || fail "down não manteve a worktree com o git falhando: $down"
 down="$("$TROPA" down t1)"
 [ ! -e "$WT1" ] || fail "worktree mergeada não foi removida"
 git -C "$P" rev-parse --verify -q refs/heads/tropa/ds-077 >/dev/null && fail "branch mergeada não foi apagada"
 [ -d "$TMP/repos/.tropa-worktrees/proj-cs-027" ] || fail "apagou a worktree com trabalho não mergeado"
 jq -e '.kept | map(.task) | index("cs-027") != null' >/dev/null <<<"$down" || fail "down não listou a worktree mantida"
+jq -e '[.kept[] | select(.task == "cs-027")][0].reason | IN("dirty", "not-merged")' >/dev/null <<<"$down" \
+  || fail "down não disse por que manteve a cs-027: $down"
 grep -q '^workspace close wT$' "$HERDR_LOG" || fail "workspace da run não foi fechado"
 grep -q '^workspace focus' "$HERDR_LOG" && fail "down mexeu no foco com o Andre em outro workspace"
 [ "$(jq -r '.closed' "$S")" = true ] || fail "run não ficou encerrada"

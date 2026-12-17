@@ -259,13 +259,37 @@ uses_herdr() { [ "$(st "$1" '.herdr')" = true ]; }
 
 # Linha de identidade da worktree: HEAD, status, diff e o conteúdo dos arquivos
 # não rastreados. Revisor que mexe em qualquer um deles muda o valor.
+fingerprint_stream() {
+  # Só a morte do git por sinal conta como falha: ela passa ao tentar de novo.
+  # O git sozinho sai no máximo com 129 (128 erro, 129 uso, como numa pasta
+  # que não é repositório); esse erro se repete igual e entra no valor como
+  # sempre entrou.
+  local rc=0
+  git -C "$1" rev-parse HEAD || [ $? -le 129 ] || rc=1
+  git -C "$1" status --porcelain=v1 -uall || [ $? -le 129 ] || rc=1
+  git -C "$1" diff HEAD || [ $? -le 129 ] || rc=1
+  (cd -- "$1" && git ls-files -o --exclude-standard -z | xargs -0 -r sha256sum --
+    [ "${PIPESTATUS[0]}" -le 129 ]) || rc=1
+  return "$rc"
+}
+
+# O git lê os arquivos da worktree por mmap e morre com SIGBUS quando a lane
+# regrava um arquivo grande no meio da leitura. A saída pela metade mudaria o
+# valor sem ninguém ter mexido e a revisão sairia como adulterada, então uma
+# leitura em que o git morreu é refeita. Se ele morrer nas três, o valor sai
+# assim mesmo: na dúvida a revisão acusa adulteração, nunca deixa de checar.
+# O stderr vai para /dev/null inteiro, inclusive o "Bus error" do shell.
 fingerprint() {
-  {
-    git -C "$1" rev-parse HEAD
-    git -C "$1" status --porcelain=v1 -uall
-    git -C "$1" diff HEAD
-    (cd -- "$1" && git ls-files -o --exclude-standard -z | xargs -0 -r sha256sum)
-  } 2>/dev/null | sha256sum | cut -c1-16
+  local attempt fp
+  for attempt in 1 2 3; do
+    if fp="$(fingerprint_stream "$1" 2>/dev/null | sha256sum | cut -c1-16)"; then
+      printf '%s\n' "$fp"
+      return 0
+    fi
+    [ "$attempt" = 3 ] || sleep 1
+  done
+  warn "o git morreu 3 vezes ao ler $1; a revisão pode sair como adulterada sem ter mexido."
+  printf '%s\n' "$fp"
 }
 
 agent_name() { # <dino> <run> <índice> <passo>
@@ -1557,15 +1581,43 @@ cmd_read() {
   esac
 }
 
+# git_out <pasta> <args do git...>: a saída do git, que só sai quando ele
+# terminou bem; uma saída pela metade nunca chega a quem chamou. O git sozinho
+# sai no máximo com 129 (128 erro, 129 uso, como numa pasta que não é
+# repositório), e esse erro volta na hora. Acima disso é morte por sinal, como
+# o SIGBUS de quando a lane regrava um arquivo grande enquanto o git o lê por
+# mmap; isso passa, então ele tenta mais duas vezes. Devolve o código do git.
+git_out() {
+  local out rc attempt
+  for attempt in 1 2 3; do
+    rc=0
+    out="$(git -C "$@" 2>/dev/null)" || rc=$?
+    if [ "$rc" = 0 ]; then
+      printf '%s\n' "$out"
+      return 0
+    fi
+    if [ "$rc" -le 129 ] || [ "$attempt" = 3 ]; then
+      break
+    fi
+    sleep 1
+  done
+  return "$rc"
+}
+
 # lane_files <worktree> <base_sha>: tudo o que a lane mudou desde a base,
 # commitado ou não, mais os arquivos novos não rastreados. É a medida certa
 # para diff vazio e escopo: um dinossauro que commitou some do `git status`.
+# Lista curta seria lida como lane vazia ou dentro do escopo, então um git que
+# falha vira erro, nunca lista.
 lane_files() {
-  local base="${2:-HEAD}"
-  {
-    git -C "$1" diff --name-only "$base" 2>/dev/null
-    git -C "$1" ls-files -o --exclude-standard 2>/dev/null
-  } | sort -u
+  local base="${2:-HEAD}" tracked untracked rc=0
+  tracked="$(git_out "$1" diff --name-only "$base")" &&
+    untracked="$(git_out "$1" ls-files -o --exclude-standard)" || rc=$?
+  if [ "$rc" != 0 ]; then
+    warn "o git falhou (código $rc) ao listar o que mudou em $1."
+    return 1
+  fi
+  printf '%s\n%s\n' "$tracked" "$untracked" | sed '/^$/d' | sort -u
 }
 
 cmd_status() {
@@ -1580,7 +1632,7 @@ cmd_status() {
     esac
   done
   need_run "$run"
-  local rows="[]" task live changed step_agent exec_agent
+  local rows="[]" task live changed listed lane_wt step_agent exec_agent
   while IFS= read -r task; do
     [ -n "$task" ] || continue
     if [ -n "$only" ] && [ "$task" != "$only" ]; then continue; fi
@@ -1607,14 +1659,23 @@ cmd_status() {
         live="exec:$(jq -r '.result.agent.agent_status // "?"' <<<"$HOUT")"
       fi
     fi
-    changed="$(lane_files "$(tget "$run" "$task" '.worktree')" "$(tget "$run" "$task" '.base_sha')" | grep -c . || true)"
+    # "?" quando o git não conseguiu listar: 0 diria que a lane não fez nada.
+    changed=0
+    lane_wt="$(tget "$run" "$task" '.worktree')"
+    if [ -n "$lane_wt" ] && [ -d "$lane_wt" ]; then
+      if listed="$(lane_files "$lane_wt" "$(tget "$run" "$task" '.base_sha')")"; then
+        changed="$(grep -c . <<<"$listed" || true)"
+      else
+        changed="?"
+      fi
+    fi
     rows="$(jq --argjson t "$(st "$run" '.tasks[$k] + {task: $k}' --arg k "$task")" --arg live "$live" --arg ch "$changed" \
       --slurpfile r "$ROSTER" \
       '. + [{task: $t.task, title: $t.title, dino: $t.dino,
              account: ($r[0].dinos[($t.step.dino // $t.dino)].account // ($t.step.dino // $t.dino)),
              phase: ($t.phase // ""), step: ($t.step.name // ""), step_dino: ($t.step.dino // ""),
              status: ($t.step.status // ""), mode: ($t.step.mode // ""), agent: ($t.step.agent // ""),
-             live: $live, changed_files: ($ch | tonumber? // 0), report: ($t.step.report // ""),
+             live: $live, changed_files: ($ch | tonumber? // null), report: ($t.step.report // ""),
              worktree: $t.worktree, branch: $t.branch}]' <<<"$rows")"
   done < <(st "$run" '.tasks | to_entries | sort_by(.value.index) | .[].key')
   if [ "$json" = 1 ]; then
@@ -1627,7 +1688,7 @@ cmd_status() {
 status_table() { # <linhas do status --json>
   {
     printf 'TAREFA\tDINO\tCONTA\tFASE\tPASSO\tSTATUS\tAO VIVO\tARQS\n'
-    jq -r '.[] | [.title, .dino, .account, .phase, .step, .status, (if .live == "" then "-" else .live end), (.changed_files | tostring)] | @tsv' <<<"$1"
+    jq -r '.[] | [.title, .dino, .account, .phase, .step, .status, (if .live == "" then "-" else .live end), (.changed_files // "?" | tostring)] | @tsv' <<<"$1"
   } | column -t -s $'\t'
 }
 
@@ -1639,11 +1700,13 @@ cmd_changes() {
   shift 2
   if [ "${1:-}" = --scope ]; then scope="${2:-}"; fi
   need_task "$run" "$task"
-  local wt base files untracked commits out="[]" f p ok scoped=false
+  local wt base listed files untracked commits out="[]" f p ok scoped=false
   wt="$(tget "$run" "$task" '.worktree')"
   base="$(tget "$run" "$task" '.base_sha')"
   [ -d "$wt" ] || die "a worktree de $task sumiu: $wt"
-  files="$(lane_files "$wt" "$base" | jq -R . | jq -s .)"
+  listed="$(lane_files "$wt" "$base")" ||
+    die "não deu para listar o que $task mudou (o git falhou em $wt; veja o aviso acima). Não trate a lane como vazia."
+  files="$(jq -Rn '[inputs | select(length > 0)]' <<<"$listed")"
   untracked="$(git -C "$wt" ls-files -o --exclude-standard | jq -R . | jq -s .)"
   commits="$(git -C "$wt" log --format='%h %s' "${base:-HEAD}..HEAD" | jq -R . | jq -s .)"
   if [ -n "$scope" ]; then
@@ -1659,7 +1722,7 @@ cmd_changes() {
         if [[ "$f" == $p ]] || [[ "$f" == "${p%/}"/* ]]; then ok=1; break; fi
       done
       if [ "$ok" = 0 ]; then out="$(jq --arg f "$f" '. + [$f]' <<<"$out")"; fi
-    done < <(lane_files "$wt" "$base")
+    done <<<"$listed"
   fi
   jq -n --arg t "$task" --arg wt "$wt" --arg b "$base" --argjson c "$commits" --argjson f "$files" \
     --argjson u "$untracked" --argjson o "$out" --argjson s "$scoped" \
@@ -2056,7 +2119,7 @@ cmd_down() {
   shift
   if [ "${1:-}" = --keep-worktrees ]; then keep=1; fi
   need_run "$run"
-  local repo main task wt branch cleaned="[]" kept="[]"
+  local repo main task wt branch porcelain reason cleaned="[]" kept="[]"
   repo="$(st "$run" '.repo')"
   main="$(st "$run" '.main')"
   while IFS= read -r task; do
@@ -2065,12 +2128,24 @@ cmd_down() {
     wt="$(tget "$run" "$task" '.worktree')"
     branch="$(tget "$run" "$task" '.branch')"
     [ -d "$wt" ] || continue
-    if [ "$keep" = 0 ] && [ -z "$(git -C "$wt" status --porcelain 2>/dev/null)" ] \
-      && git -C "$repo" merge-base --is-ancestor "$branch" "$main" 2>/dev/null; then
+    # Só sai a worktree que o git disse que está limpa e cujo branch já está no
+    # main. Um git que falhou não diz nada: a worktree fica, com o motivo.
+    reason=""
+    if [ "$keep" = 1 ]; then
+      reason="keep-worktrees"
+    elif ! porcelain="$(git_out "$wt" status --porcelain)"; then
+      reason="git-failed"
+      warn "o git não conseguiu ver se $wt está limpa; mantida."
+    elif [ -n "$porcelain" ]; then
+      reason="dirty"
+    elif ! git_out "$repo" merge-base --is-ancestor "$branch" "$main" >/dev/null; then
+      reason="not-merged"
+    fi
+    if [ -z "$reason" ]; then
       cmd_clean "$run" "$task" >/dev/null
       cleaned="$(jq --arg t "$task" '. + [$t]' <<<"$cleaned")"
     else
-      kept="$(jq --arg t "$task" --arg w "$wt" '. + [{task: $t, worktree: $w}]' <<<"$kept")"
+      kept="$(jq --arg t "$task" --arg w "$wt" --arg r "$reason" '. + [{task: $t, worktree: $w, reason: $r}]' <<<"$kept")"
     fi
   done < <(st "$run" '.tasks | keys[]')
 
