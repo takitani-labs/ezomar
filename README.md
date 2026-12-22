@@ -117,6 +117,7 @@ Rodam em ordem de nome, e a numeração importa.
 | `30-chezmoi.sh` | instala o chezmoi e aplica os dotfiles |
 | `35-shell.sh` | `chsh` para zsh, depois do chezmoi ter entregue o `.zshrc` |
 | `40-claude-plugins.sh` | marketplaces e os 11 plugins do Claude Code |
+| `42-claude-mcp.sh` | registra em todos os perfis do Claude os MCPs `chrome-devtools` (o Chrome do dia a dia), `firefox` (o oficial da Mozilla, num Firefox com perfil só dos agentes em `~/.mozilla/firefox/firefox-mcp`, uma sessão por vez) e `exato` |
 | `45-webapps.sh` | remove os web apps que o Omarchy instala e esta máquina não usa |
 | `48-ff.sh` | instala o `ff`, busca de arquivos estilo Everything (plocate + fd ao vivo + fzf), no Super+Shift+Espaço |
 | `49-voxtype.sh` | ditado em português: modelo `large-v3-turbo`, `language = pt`, GPU quando há placa dedicada (`EZOMAR_VOXTYPE_MODEL`, `EZOMAR_VOXTYPE_LANGUAGE`, `EZOMAR_VOXTYPE_GPU`). Cria `~/.config/voxtype/config.toml` a partir do padrão do pacote antes do primeiro `config set`: sem o arquivo do usuário o voxtype tenta gravar em `/etc/voxtype` e falha |
@@ -135,7 +136,7 @@ Rodam em ordem de nome, e a numeração importa.
 | `62-omarchy-plugins.sh` | restaura os plugins de usuário do omarchy-shell listados em `EZOMAR_OMARCHY_PLUGINS` (clone git ou cópia de um built-in) |
 | `64-codex-profiles.sh` | separa as contas do Codex CLI por `CODEX_HOME` e compartilha a configuração. O `~/.codex` aponta para a conta Exato (`EZOMAR_CODEX_DEFAULT`), a do `codex` sem sufixo; a pessoal abre com `codexp`. Um `~/.codex` que ainda é pasta de verdade é o home antigo, da conta pessoal (`EZOMAR_CODEX_LEGACY_PROFILE`): vai para esse perfil, e se ele já existe (o chezmoi cria um, o Codex cria a outra) mescla só o que falta e guarda o original em `~/.codex.bak-ezomar-<data>` |
 | `64-kimi-profiles.sh` | cria uma pasta por conta extra do Kimi Code CLI (`KIMI_CODE_HOME`); a padrão fica em `~/.kimi-code` |
-| `65-agents-mcp.sh` | registra os MCPs `chrome-devtools` (Chrome do dia a dia via CDP) e `exato` (`https://mcp.exato.digital/public`, Streamable HTTP) no Codex, Gemini, Antigravity, Grok, pi, Copilot, opencode, Kimi Code e Muse (só HTTP), depois dos módulos que instalam essas CLIs; o 42 cobre os dois em todos os perfis do Claude |
+| `65-agents-mcp.sh` | registra os MCPs `chrome-devtools` (Chrome do dia a dia via CDP), `firefox` (o mesmo do 42) e `exato` (`https://mcp.exato.digital/public`, Streamable HTTP) no Codex, Gemini, Antigravity, Grok, pi, Copilot, opencode, Kimi Code e Muse (sem o `chrome-devtools`), depois dos módulos que instalam essas CLIs; o 42 cobre os três em todos os perfis do Claude |
 | `65-agents-skills.sh` | instala `ezomar-sync-skills` e espelha os skills compartilhados de `~/.claude/skills` (brand, recon, triad, escadinha, etc.) para todos os perfis do Codex, Gemini/Antigravity, Kimi Code, pi e `~/.agents/skills`, sem sobrescrever symlinks nem pastas locais |
 | `65-agent-usage-accounts.sh` | abre uma aba por conta Claude/Codex no painel nativo de agentes do Omarchy |
 | `66-claude-profile-restore.sh` | instala o mapa de sessão para o herdr restaurar cada pane no perfil Claude correto |

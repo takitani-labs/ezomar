@@ -6,6 +6,8 @@ set -euo pipefail
 # - chrome-devtools (stdio via npx --autoConnect): exigido pela regra global de
 #   navegador (~/.config/agents/AGENTS.md, ~/.claude/browser-cdp.md) para dirigir
 #   o Chrome do dia a dia pelo CDP, nunca Playwright.
+# - firefox (stdio via npx): o MCP oficial da Mozilla, num Firefox com perfil só
+#   dos agentes. Os detalhes estão em ../lib/firefox-mcp.sh, que o 42 também usa.
 # - exato (https://mcp.exato.digital/public, Streamable HTTP): MCP público
 #   oficial da Exato Digital (docs, OpenAPI, catálogo e FlashCheck CNPJ), sem
 #   login e sem processo local.
@@ -17,8 +19,9 @@ set -euo pipefail
 # lista e só sai com erro no fim, dizendo quais falharam.
 #
 # Kimi Code não tem `mcp add` nesta build, mas lê $KIMI_CODE_HOME/mcp.json, que
-# é editado direto no fim. Muse recebe só o `exato` (HTTP) para não empilhar
-# processos extras do chrome-devtools-mcp acoplados ao Chrome.
+# é editado direto no fim. Muse não recebe o chrome-devtools, para não empilhar
+# processos extras do chrome-devtools-mcp acoplados ao Chrome; o firefox não tem
+# esse problema, porque não liga no navegador antes de uma ferramenta ser usada.
 
 # Os CLIs (grok, opencode, codex, pi, copilot, muse) vêm do mise ou ~/.local/bin;
 # num terminal aberto antes do .zshrc os shims podem não estar no PATH.
@@ -26,16 +29,35 @@ export PATH="$HOME/.local/bin:$HOME/.local/share/mise/shims:$HOME/.npm-global/bi
 
 say() { echo "[ezomar][agents-mcp] $*"; }
 
-NAME=chrome-devtools
-SERVER=(npx -y chrome-devtools-mcp@latest --autoConnect)
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=../lib/firefox-mcp.sh
+. "$SCRIPT_DIR/../lib/firefox-mcp.sh"
+
+CHROME_SERVER=(npx -y chrome-devtools-mcp@latest --autoConnect)
 EXATO_NAME=exato
 EXATO_URL="https://mcp.exato.digital/public"
 
-HAVE_NPX=true
-if ! command -v npx >/dev/null 2>&1; then
-  HAVE_NPX=false
-  say "npx ausente; pulando $NAME ($EXATO_NAME HTTP segue normalmente)."
+# Os servidores que sobem processo local. Cada CLI percorre a lista; o exato, que
+# é HTTP, vem separado porque o `add` dele tem outra forma.
+LOCAL_SERVERS=()
+if command -v npx >/dev/null 2>&1; then
+  LOCAL_SERVERS+=(chrome-devtools)
+  if firefox_mcp_prepare; then
+    LOCAL_SERVERS+=(firefox)
+  else
+    say "firefox ausente (módulo 00); pulando o MCP dele."
+  fi
+else
+  say "npx ausente; pulando chrome-devtools e firefox ($EXATO_NAME HTTP segue normalmente)."
 fi
+
+# Põe em SERVER o comando do servidor $1.
+load_server() {
+  case "$1" in
+    chrome-devtools) SERVER=("${CHROME_SERVER[@]}") ;;
+    firefox) SERVER=("${FIREFOX_MCP_SERVER[@]}") ;;
+  esac
+}
 
 FAILED=()
 
@@ -74,13 +96,14 @@ if have codex; then
       continue
     fi
     codex_homes=$((codex_homes + 1))
-    if [ "$HAVE_NPX" = true ]; then
+    for NAME in "${LOCAL_SERVERS[@]}"; do
+      load_server "$NAME"
       if grep -q "^\[mcp_servers\.$NAME\]" "$home/config.toml"; then
         say "codex ($name) [$NAME]: já registrado."
       else
         register "codex ($name) [$NAME]" env CODEX_HOME="$home" codex mcp add "$NAME" -- "${SERVER[@]}"
       fi
-    fi
+    done
     if grep -q "^\[mcp_servers\.$EXATO_NAME\]" "$home/config.toml"; then
       say "codex ($name) [$EXATO_NAME]: já registrado."
     else
@@ -92,13 +115,14 @@ fi
 
 # Gemini: escopo de usuário; o padrão do `add` é o projeto.
 if have gemini; then
-  if [ "$HAVE_NPX" = true ]; then
+  for NAME in "${LOCAL_SERVERS[@]}"; do
+    load_server "$NAME"
     if jq -e --arg n "$NAME" '.mcpServers[$n]' "$HOME/.gemini/settings.json" >/dev/null 2>&1; then
       say "gemini [$NAME]: já registrado."
     else
       register "gemini [$NAME]" gemini mcp add -s user "$NAME" "${SERVER[@]}"
     fi
-  fi
+  done
   if jq -e --arg n "$EXATO_NAME" '.mcpServers[$n]' "$HOME/.gemini/settings.json" >/dev/null 2>&1; then
     say "gemini [$EXATO_NAME]: já registrado."
   else
@@ -109,13 +133,14 @@ fi
 # Antigravity (agy): grava em ~/.gemini/config/mcp_config.json; -- garante que
 # -y e --autoConnect cheguem ao npx em vez de serem lidos como flags do `add`.
 if have agy; then
-  if [ "$HAVE_NPX" = true ]; then
+  for NAME in "${LOCAL_SERVERS[@]}"; do
+    load_server "$NAME"
     if jq -e --arg n "$NAME" '.mcpServers[$n]' "$HOME/.gemini/config/mcp_config.json" >/dev/null 2>&1; then
       say "antigravity [$NAME]: já registrado."
     else
       register "antigravity [$NAME]" agy mcp add "$NAME" -- "${SERVER[@]}"
     fi
-  fi
+  done
   if jq -e --arg n "$EXATO_NAME" '.mcpServers[$n]' "$HOME/.gemini/config/mcp_config.json" >/dev/null 2>&1; then
     say "antigravity [$EXATO_NAME]: já registrado."
   else
@@ -125,13 +150,14 @@ fi
 
 # Grok: o `add` também atualiza, mas o -- é obrigatório para o -y chegar ao npx.
 if have grok; then
-  if [ "$HAVE_NPX" = true ]; then
+  for NAME in "${LOCAL_SERVERS[@]}"; do
+    load_server "$NAME"
     if grok mcp list 2>/dev/null | grep -Eq "(^|[[:space:]])$NAME:"; then
       say "grok [$NAME]: já registrado."
     else
       register "grok [$NAME]" grok mcp add "$NAME" -- "${SERVER[@]}"
     fi
-  fi
+  done
   if grok mcp list 2>/dev/null | grep -Eq "(^|[[:space:]])$EXATO_NAME:"; then
     say "grok [$EXATO_NAME]: já registrado."
   else
@@ -140,13 +166,14 @@ if have grok; then
 fi
 
 if have pi; then
-  if [ "$HAVE_NPX" = true ]; then
+  for NAME in "${LOCAL_SERVERS[@]}"; do
+    load_server "$NAME"
     if jq -e --arg n "$NAME" '.mcpServers[$n]' "$HOME/.pi/agent/mcp.json" >/dev/null 2>&1; then
       say "pi [$NAME]: já registrado."
     else
       register "pi [$NAME]" pi mcp add "$NAME" -- "${SERVER[@]}"
     fi
-  fi
+  done
   if jq -e --arg n "$EXATO_NAME" '.mcpServers[$n]' "$HOME/.pi/agent/mcp.json" >/dev/null 2>&1; then
     say "pi [$EXATO_NAME]: já registrado."
   else
@@ -155,13 +182,14 @@ if have pi; then
 fi
 
 if have copilot; then
-  if [ "$HAVE_NPX" = true ]; then
+  for NAME in "${LOCAL_SERVERS[@]}"; do
+    load_server "$NAME"
     if jq -e --arg n "$NAME" '.mcpServers[$n]' "$HOME/.copilot/mcp-config.json" >/dev/null 2>&1; then
       say "copilot [$NAME]: já registrado."
     else
       register "copilot [$NAME]" copilot mcp add "$NAME" -- "${SERVER[@]}"
     fi
-  fi
+  done
   if jq -e --arg n "$EXATO_NAME" '.mcpServers[$n]' "$HOME/.copilot/mcp-config.json" >/dev/null 2>&1; then
     say "copilot [$EXATO_NAME]: já registrado."
   else
@@ -172,13 +200,14 @@ fi
 # opencode: --global, senão grava no projeto do diretório atual.
 in_home() { (cd "$HOME" && "$@"); }
 if have opencode; then
-  if [ "$HAVE_NPX" = true ]; then
+  for NAME in "${LOCAL_SERVERS[@]}"; do
+    load_server "$NAME"
     if grep -qs "\"$NAME\"" "$HOME"/.config/opencode/opencode.json "$HOME"/.config/opencode/opencode.jsonc; then
       say "opencode [$NAME]: já registrado."
     else
       register "opencode [$NAME]" in_home opencode mcp add --global "$NAME" -- "${SERVER[@]}"
     fi
-  fi
+  done
   if jq -e --arg n "$EXATO_NAME" '.mcp.servers[$n] // .mcp[$n]' "$HOME/.config/opencode/opencode.json" >/dev/null 2>&1; then
     say "opencode [$EXATO_NAME]: já registrado."
   else
@@ -186,8 +215,18 @@ if have opencode; then
   fi
 fi
 
-# Muse: recebe o MCP HTTP remoto da Exato (sem processo local).
+# Muse: o firefox e o MCP HTTP da Exato; o chrome-devtools fica de fora (ver o
+# topo). O `add` recusa nome que já existe.
 if have muse; then
+  for NAME in "${LOCAL_SERVERS[@]}"; do
+    [ "$NAME" != chrome-devtools ] || continue
+    load_server "$NAME"
+    if in_home muse mcp get "$NAME" >/dev/null 2>&1; then
+      say "muse [$NAME]: já registrado."
+    else
+      register "muse [$NAME]" in_home muse mcp add "$NAME" --user -- "${SERVER[@]}"
+    fi
+  done
   if in_home muse mcp get "$EXATO_NAME" >/dev/null 2>&1; then
     say "muse [$EXATO_NAME]: já registrado."
   else
@@ -205,7 +244,8 @@ for home in "$HOME/.kimi-code" "$HOME"/.kimi-code-profiles/*/; do
   kimi_homes=$((kimi_homes + 1))
   label="kimi ($(basename "$home"))"
   file="$home/mcp.json"
-  if [ "$HAVE_NPX" = true ]; then
+  for NAME in "${LOCAL_SERVERS[@]}"; do
+    load_server "$NAME"
     if jq -e --arg n "$NAME" '.mcpServers[$n]' "$file" >/dev/null 2>&1; then
       say "$label [$NAME]: já registrado."
     else
@@ -224,7 +264,7 @@ for home in "$HOME/.kimi-code" "$HOME"/.kimi-code-profiles/*/; do
         FAILED+=("$label [$NAME]")
       fi
     fi
-  fi
+  done
 
   if jq -e --arg n "$EXATO_NAME" '.mcpServers[$n]' "$file" >/dev/null 2>&1; then
     say "$label [$EXATO_NAME]: já registrado."
