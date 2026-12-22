@@ -85,7 +85,7 @@ grep -F "tab create --workspace wT --cwd $WT1 --label" "$HERDR_LOG" | grep -qF -
   || fail "aba do codex-exato sem CODEX_HOME da conta"
 start="$(grep '^agent start rex-t1-0-e1 ' "$HERDR_LOG")" || fail "agent start com nome errado"
 grep -qF -- "--kind codex" <<<"$start" || fail "kind errado"
-grep -qF -- "model_reasoning_effort=high" <<<"$start" || fail "esforço de execução não é high"
+grep -qF -- "model_reasoning_effort=xhigh" <<<"$start" || fail "esforço de execução não é xhigh"
 grep -qF -- "projects={\"$WT1\"={trust_level=\"trusted\"}}" <<<"$start" || fail "override de confiança do codex ausente"
 grep -q '^agent prompt rex-t1-0-e1 You are the implementer for task DS-077' "$HERDR_LOG" || fail "prompt de execução não enviado"
 [ "$(jq -r '.status' <<<"$out")" = running ] || fail "deploy não ficou running"
