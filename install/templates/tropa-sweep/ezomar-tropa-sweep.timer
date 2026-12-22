@@ -1,0 +1,11 @@
+[Unit]
+Description=Close tropa runs that nobody closed, every 30 minutes
+
+[Timer]
+# The thresholds live in the helper (one hour for a finished run, twelve for a
+# stalled one), so the interval only decides how late a close can be.
+OnBootSec=20min
+OnUnitActiveSec=30min
+
+[Install]
+WantedBy=timers.target

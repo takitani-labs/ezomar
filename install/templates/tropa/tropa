@@ -52,7 +52,7 @@ if [ -n "${TROPA_LANE:-}" ]; then
   esac
 fi
 
-VERSION="0.3.1"
+VERSION="0.4.0"
 HERDR="${TROPA_HERDR_BIN:-herdr}"
 STATE_ROOT="${TROPA_STATE_ROOT:-${XDG_STATE_HOME:-$HOME/.local/state}/tropa}"
 CONF_DIR="${TROPA_CONFIG_DIR:-${XDG_CONFIG_HOME:-$HOME/.config}/tropa}"
@@ -77,6 +77,19 @@ EXIT_TIMEOUT=5
 EXIT_TAINTED=6
 EXIT_NOSLOT=7
 EXIT_BUSY=8
+
+# Fechamento e abertura de passo não correm juntos na mesma run: quem chegou
+# depois sai com este código, sem mexer em nada.
+EXIT_LOCKED=9
+
+# Fases em que a lane não volta sozinha a um dinossauro: entrou no master (ou na
+# branch de integração), espera o merge do Andre, foi entregue a ele ou foi
+# descartada. Depois da palavra pode vir o sha. `ready` sozinho não é final: é
+# como a revisão chama a lane que ainda vai para o merge.
+DONE_PHASE='^(merged(-integration)?|ready-to-merge|handed-over|closed|discarded)([ :(].*)?$'
+# Prazos do `sweep`: run com todas as lanes resolvidas, e run que parou no meio.
+SWEEP_DONE_MIN="${TROPA_SWEEP_DONE_MIN:-60}"
+SWEEP_IDLE_H="${TROPA_SWEEP_IDLE_H:-12}"
 
 # Globais usadas pelo expand(); preenchidas antes de cada passo.
 X_WT="" X_EFFORT="" X_MODEL="" X_PROMPT="" X_OUT=""
@@ -110,9 +123,11 @@ tropa: helper do skill tropadobolsonaro (worktree + aba do herdr + dinossauro po
   tropa mark <run> <tarefa> <fase> [--note <texto>]
   tropa say <run> <evento> [tarefa]
   tropa notify <run> <mensagem> [--title <título>]
-  tropa recall <run> <tarefa>
+  tropa recall <run> <tarefa>           (fecha as abas; em run headless, derruba o passo)
   tropa clean <run> <tarefa> [--force]
-  tropa down <run> [--keep-worktrees]
+  tropa down <run> [--keep-worktrees] [--force]
+  tropa reopen <run> --repo <caminho>   (run encerrada, ou aberta sem workspace)
+  tropa sweep [--dry-run]               (encerra runs zeradas ou abandonadas)
   tropa roster [--json]
   tropa smoke <dino> [--effort exec|max|<valor>]
   tropa guard [--check <pasta>]
@@ -120,7 +135,9 @@ tropa: helper do skill tropadobolsonaro (worktree + aba do herdr + dinossauro po
 run: [a-z][a-z0-9-], até 12 caracteres. tarefa: [a-z0-9][a-z0-9._-], até 48.
 Eventos do say: start working self_review cross_review bug_found flavio_review
 merged failed handed_over recall.
---force em deploy/review/fix pula a checagem de vaga (max) e de conta ocupada.
+--force em deploy/review/fix pula a checagem de vaga (max) e de conta ocupada;
+em down, encerra mesmo com agente trabalhando ou aba que não é da tropa.
+mark com fase merged, ready-to-merge, handed-over, closed ou discarded fecha as abas da lane.
 EOF
 }
 
@@ -152,9 +169,10 @@ st_update() {
   shift 2
   f="$(state_file "$run")"
   (
-    flock -x 9
-    jq "$@" "$filter" "$f" >"$f.tmp"
-    mv -f -- "$f.tmp" "$f"
+    # Encadeado com && e não confiado ao set -e, que o bash desliga dentro de um
+    # `||` ou `if` de quem chamou: um jq que falhou (disco cheio) não pode pôr um
+    # arquivo vazio no lugar do estado.
+    flock -x 9 && jq "$@" "$filter" "$f" >"$f.tmp" && [ -s "$f.tmp" ] && mv -f -- "$f.tmp" "$f"
   ) 9>"$f.lock"
 }
 
@@ -167,7 +185,15 @@ need_run() {
 # worktree no repositório errado (tb1207a, 2026-12-07).
 need_open_run() {
   need_run "$1"
-  [ "$(st "$1" '.closed')" != true ] || die "run '$1' está encerrada (repo $(st "$1" '.repo')); pegue um nome livre com 'tropa name' e rode tropa up"
+  [ "$(st "$1" '.closed')" != true ] || die "run '$1' está encerrada (repo $(st "$1" '.repo')); pegue um nome livre com 'tropa name' e rode tropa up. Se a run é sua e só falta continuar: tropa reopen $1 --repo <caminho>"
+}
+# need_same_repo <run> <caminho>: a run é mesmo do repositório de quem chamou.
+need_same_repo() {
+  local want have
+  want="$(git -C "$2" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || die "não é repositório git: $2"
+  want="$(dirname -- "$want")"
+  have="$(st "$1" '.repo')"
+  [ "$want" = "$have" ] || die "a run '$1' é de outro repositório ($have); pegue um nome livre com 'tropa name'"
 }
 need_task() {
   need_run "$1"
@@ -507,8 +533,194 @@ close_tab() { # <run> <tarefa> <tab>
     if [ -n "$agent" ]; then agent_exit "$agent" "$dino" "$pane"; fi
   done < <(st "$run" '.tasks[$t].tabs // [] | .[] | select(.tab == $b) | [.agent, .dino, .pane] | join("\u001f")' --arg t "$task" --arg b "$tab")
   sleep "${TROPA_EXIT_GRACE:-2}"
-  hcall tab close "$tab" || warn "tab close $tab: $(herr_msg)"
+  # A aba que o herdr não fechou continua no estado, para o próximo recall ou
+  # down tentar de novo; esquecida aqui, ela sobraria aberta sem dono.
+  if ! hcall tab close "$tab" && [ "$(herr)" != tab_not_found ]; then
+    warn "tab close $tab: $(herr_msg)"
+    return 1
+  fi
   st_update "$run" '.tasks[$t].tabs |= map(select(.tab != $b))' --arg t "$task" --arg b "$tab"
+}
+
+# ws_look <run>: um retrato do workspace da run. Preenche WS_STATE (alive, gone
+# ou unknown), WS_FOCUS (true quando é o que está em foco), WS_IDS (todos os
+# workspaces), WS_TABS ({tab, label}) e WS_PANES ({tab, pane, agent, status}; o
+# painel de quem chamou o tropa sai com status "self").
+#
+# Herdr parado é unknown e não gone: ele grava a sessão e, ao voltar, abre de
+# novo os mesmos workspaces e abas. Já o id sozinho não prova nada: o herdr
+# recomeça a contagem a cada partida e pode dar o de um workspace fechado a um
+# novo. É desta run se nenhuma run mais nova anotou o mesmo id e se o nome bate,
+# ou se o nome mudou (o Andre renomeou) mas a aba do QG continua lá.
+ws_look() {
+  local ws label seen
+  WS_STATE=unknown WS_FOCUS=false WS_IDS="[]" WS_TABS="[]" WS_PANES="[]"
+  ws="$(st "$1" '.workspace.id // empty')"
+  label="$(st "$1" '.workspace.label // empty')"
+  if [ -z "$ws" ]; then WS_STATE=gone; return 0; fi
+  hcall workspace list || return 0
+  WS_IDS="$(jq -c '[.result.workspaces[]?.workspace_id]' <<<"$HOUT")"
+  WS_FOCUS="$(jq -r --arg w "$ws" 'any(.result.workspaces[]?; .workspace_id == $w and .focused == true)' <<<"$HOUT")"
+  seen="$(jq -r --arg w "$ws" --arg l "$label" '[.result.workspaces[]? | select(.workspace_id == $w)][0]
+    | if . == null then "gone" elif $l == "" or .label == null or .label == $l then "alive" else "other" end' <<<"$HOUT")"
+  if [ "$seen" != gone ]; then
+    hcall tab list --workspace "$ws" || return 0
+    WS_TABS="$(jq -c '[.result.tabs[]? | {tab: .tab_id, label: (.label // "")}]' <<<"$HOUT")"
+    if [ "$seen" = other ] && [ "$(jq --arg t "$(st "$1" '.workspace.tab // empty')" --arg l "$(meme_pick hq_tab 0)" \
+      'any(.[]; .tab == $t and .label == $l)' <<<"$WS_TABS")" = true ]; then
+      seen=alive
+    fi
+    if [ "$seen" = other ] || ws_taken "$1" "$ws"; then
+      warn "o workspace $ws agora é de outro; não é mais da run $1 e fica como está."
+      WS_FOCUS=false WS_TABS="[]"
+      seen=gone
+    fi
+  fi
+  if [ "$seen" = alive ]; then
+    hcall pane list --workspace "$ws" || return 0
+    WS_PANES="$(jq -c --arg me "${HERDR_PANE_ID:-}" '[.result.panes[]? | {tab: .tab_id, pane: .pane_id, agent: (.agent // ""),
+      status: (if .pane_id == $me then "self" else .agent_status // "" end)}]' <<<"$HOUT")"
+  fi
+  WS_STATE="$seen"
+}
+
+# ws_taken <run> <workspace>: uma run aberta (ou reaberta) depois desta anotou o
+# mesmo id, então o herdr o reaproveitou. O nome não separa as duas: os nomes
+# saem de uma lista curta e se repetem.
+ws_taken() {
+  local f mine
+  mine="$(st "$1" '.reopened_at // .created_at // ""')"
+  while IFS= read -r f; do
+    [ "$f" != "$(state_file "$1")" ] || continue
+    if [ "$(jq -r --arg w "$2" --arg m "$mine" '.workspace.id == $w and (.reopened_at // .created_at // "") > $m' "$f" 2>/dev/null)" = true ]; then
+      return 0
+    fi
+  done < <(grep -lF -- "\"$2\"" "$STATE_ROOT"/*/state.json 2>/dev/null)
+  return 1
+}
+
+# need_ws <run>: antes de abrir ou digitar em painel, confere que o workspace
+# ainda é desta run.
+need_ws() {
+  uses_herdr "$1" || return 0
+  ws_look "$1"
+  case "$WS_STATE" in
+    gone) die "o workspace da run '$1' sumiu; reabra com tropa reopen $1 --repo $(st "$1" '.repo')" ;;
+    unknown) die "o herdr não respondeu sobre o workspace da run '$1' ($(herr_msg)); tente de novo" ;;
+  esac
+}
+
+# need_settled <run> <tarefa>: nenhum passo da lane ficou no meio da abertura (o
+# comando foi morto antes de gravar o passo). Ali pode haver um agente vivo que
+# o estado não conhece.
+need_settled() {
+  [ "$(st "$1" 'any(.tasks[$t].tabs // [] | .[]; .opening == true)' --arg t "$2")" != true ] \
+    || die "um passo de $2 ainda está abrindo, ou a abertura foi interrompida; se foi, tropa recall $1 $2 e mande de novo"
+}
+
+# own_tabs <run>: as abas que a tropa abriu nesta run, com a do QG.
+own_tabs() {
+  st "$1" '[.workspace.tab, (.tasks[] | (.history[]?.tab), (.tabs[]?.tab))] | map(select(. != null and . != "")) | unique | tojson'
+}
+
+# guest_tabs <run> <force> (depois do ws_look): as abas que não são só da tropa e
+# por isso ficam. São as que ela não abriu, e as dela onde outra pessoa pôs um
+# agente (o painel do QG não tem agente, e o das lanes está no estado). Com force
+# só sobra a de quem está rodando este comando: fechá-la mataria o próprio tropa.
+guest_tabs() {
+  jq -c --argjson p "$WS_PANES" --argjson own "$(own_tabs "$1")" --argjson f "$2" \
+    --argjson mine "$(st "$1" '[.tasks[] | (.history[]?.pane), (.tabs[]?.pane)] | map(select(. != null and . != "")) | unique | tojson')" \
+    'map(.tab as $t | [$p[] | select(.tab == $t)] as $in
+      | select(any($in[]; .status == "self")
+          or ($f == 0 and (($own | index($t) | not) or any($in[]; .agent != "" and (.pane as $x | $mine | index($x) | not))))))' <<<"$WS_TABS"
+}
+
+# agent_in <pasta>: há um agente aberto em algum painel do herdr, de qualquer
+# workspace, dentro desta pasta?
+agent_in() {
+  hcall pane list || return 1
+  [ "$(jq -r --arg w "$1" 'any(.result.panes[]?; (.agent // "") != ""
+    and any(.cwd, .foreground_cwd; . != null and (. == $w or startswith($w + "/"))))' <<<"$HOUT")" = true ]
+}
+
+# own_wt <run> <tarefa>: a worktree no caminho da lane existe e ainda é dela? O
+# caminho e a branch saem do repositório e do nome da tarefa, sem a run: outra
+# run pode ter aberto a mesma tarefa depois que esta limpou a dela.
+own_wt() {
+  local wt owner
+  wt="$(tget "$1" "$2" '.worktree')"
+  [ -d "$wt" ] || return 1
+  [ "$(st "$1" '.tasks[$t].cleaned.worktree == true' --arg t "$2")" != true ] || return 1
+  owner="$(git -C "$wt" rev-parse --absolute-git-dir 2>/dev/null || true)/tropa-lane"
+  [ ! -f "$owner" ] || [ "$(cat -- "$owner")" = "$1/$2" ]
+}
+
+# queue_left <run>: as tarefas da fila do Flávio (queue.json) que nunca foram
+# para o campo, separadas por vírgula. Sem fila, vazio; fila que não dá para ler
+# conta como pendente, para ninguém dizer que a run zerou sem saber.
+queue_left() {
+  local q
+  q="$(run_dir "$1")/queue.json"
+  [ -f "$q" ] || return 0
+  jq -r --slurpfile s "$(state_file "$1")" '(if type == "array" then . else .tasks end)
+    | if type == "array" then . else error("formato") end
+    | [.[] | objects | select((.status // "") | tostring | startswith("queued")) | (.task // .id // "?") | tostring
+        | select(. as $t | $s[0].tasks | has($t) | not)] | join(", ")' "$q" 2>/dev/null || printf 'queue.json ilegível'
+}
+
+# pending_lanes <run>: quantas lanes ainda não chegaram a uma fase final.
+pending_lanes() {
+  st "$1" '[.tasks[] | select((.phase // "") | test($re) | not)] | length' --arg re "$DONE_PHASE"
+}
+
+# lane_busy <run> <tarefa>: 0 com alguém trabalhando na lane agora, 1 parada, 2
+# quando não deu para saber. Olha os painéis das abas da lane no retrato do
+# ws_look (chame antes), e não o estado: um passo que terminou sem ninguém
+# esperar continua "running", e um agente que o Andre reabriu ou cutucou na
+# própria aba trabalha com o passo já "finished" e às vezes com outro nome.
+lane_busy() {
+  local run="$1" task="$2" rcf
+  if [ "$(tget "$run" "$task" '.step.mode')" != agent ] && [ "$(tget "$run" "$task" '.step.status')" = running ]; then
+    rcf="$(tget "$run" "$task" '.step.rc')"
+    if [ ! -s "$rcf" ] && ! runner_gone "$(tget "$run" "$task" '.step.pid_file')" "${rcf%.rc}.sh" \
+      "$(tget "$run" "$task" '.step.started_epoch')" "$rcf"; then
+      return 0
+    fi
+  fi
+  uses_herdr "$run" || return 1
+  [ "$(st "$run" '.tasks[$t].tabs // [] | length' --arg t "$task")" != 0 ] || return 1
+  case "$WS_STATE" in
+    gone) return 1 ;;
+    unknown) return 2 ;;
+  esac
+  return "$(st "$run" '[.tasks[$t].tabs[].tab] as $own
+    | [$p[] | select(.agent != "" and (.tab as $x | $own | index($x))) | .status]
+    | if index("working") then 0 elif index("unknown") then 2 else 1 end' --arg t "$task" --argjson p "$WS_PANES")"
+}
+
+# busy_lanes <run> (depois do ws_look): as lanes com alguém trabalhando, separadas
+# por vírgula, e as outras abas da tropa (o QG, uma aba que saiu do estado sem
+# fechar) onde há um agente trabalhando. Devolve 2 se de alguma não deu para saber.
+busy_lanes() {
+  local task rc unknown=0 list="" others
+  while IFS= read -r task; do
+    [ -n "$task" ] || continue
+    rc=0
+    lane_busy "$1" "$task" || rc=$?
+    case "$rc" in
+      0) list="${list:+$list, }$task" ;;
+      2) unknown=1 ;;
+    esac
+  done < <(st "$1" '.tasks | keys[]')
+  others="$(jq -c --argjson p "$WS_PANES" --argjson own "$(own_tabs "$1")" \
+    --argjson lanes "$(st "$1" '[.tasks[].tabs[]?.tab] | tojson')" \
+    'map(select(.tab as $t | ($own | index($t)) and ($lanes | index($t) | not)))
+      | map(.tab as $t | {label, st: [$p[] | select(.tab == $t and .agent != "") | .status]})' <<<"$WS_TABS")"
+  others="$(jq -r '(map(select(.st | index("working")) | "aba " + .label) | join(", ")), any(.[]; .st | index("unknown"))' <<<"$others")"
+  if [ "${others##*$'\n'}" = true ]; then unknown=1; fi
+  others="${others%$'\n'*}"
+  printf '%s' "$list${list:+${others:+, }}$others"
+  if [ "$unknown" = 1 ]; then return 2; fi
 }
 
 ws_tokens() {
@@ -823,6 +1035,10 @@ launch_session() {
         || die "tab create falhou: $(herr_msg)"
       tab="$(jq -r '.result.tab.tab_id' <<<"$HOUT")"
       pane="$(jq -r '.result.root_pane.pane_id' <<<"$HOUT")"
+      # Já entra no estado: um deploy morto no meio da abertura deixaria uma aba
+      # que ninguém reconhece como da tropa. O `opening` sai quando o passo é gravado.
+      st_update "$L_RUN" '.tasks[$t].tabs += [{tab: $b, pane: $p, agent: "", dino: $d, step: $s, opening: true}]' \
+        --arg t "$L_TASK" --arg b "$tab" --arg p "$pane" --arg d "$L_DINO" --arg s "$L_STEP"
     fi
     # A guarda entra pelo shell do painel, depois do zshrc: um --env PATH
     # seria reordenado pela ativação do mise. No modo pane ela vai no runner.
@@ -839,7 +1055,9 @@ launch_session() {
         if [ -n "${L_REUSE_PANE:-}" ]; then
           die "a guarda não confirmou no painel $pane ($gerr); nada foi aberto"
         fi
-        hcall tab close "$tab" || true
+        if hcall tab close "$tab"; then
+          st_update "$L_RUN" '.tasks[$t].tabs |= map(select(.tab != $b))' --arg t "$L_TASK" --arg b "$tab"
+        fi
         die "a guarda não confirmou no painel $pane ($gerr); a aba foi fechada e nada foi aberto"
       fi
     fi
@@ -934,7 +1152,8 @@ launch_session() {
   st_update "$L_RUN" '.tasks[$t].step = $s
     | .tasks[$t].history += [$s]
     | if $s.tab != "" and ($s.reused_pane | not)
-        then .tasks[$t].tabs += [{tab: $s.tab, pane: $s.pane, agent: $s.agent, dino: $s.dino, step: $s.name}]
+        then .tasks[$t].tabs |= map(select(.tab != $s.tab))
+          | .tasks[$t].tabs += [{tab: $s.tab, pane: $s.pane, agent: $s.agent, dino: $s.dino, step: $s.name}]
       elif $s.agent != "" and $s.tab != ""
         then .tasks[$t].tabs |= map(if .tab == $s.tab then .agent = $s.agent | .dino = $s.dino | .step = $s.name else . end)
       else . end' --arg t "$L_TASK" --argjson s "$stepjson"
@@ -962,6 +1181,32 @@ launch_session() {
 
 # ---------------------------------------------------------------- comandos
 
+in_herdr() { [ "${HERDR_ENV:-}" = 1 ] && command -v "$HERDR" >/dev/null 2>&1; }
+
+# open_workspace <repo> <nome>: o workspace da run com a aba do QG. O resultado
+# sai em W_ID, W_TAB, W_PANE e W_FOCUSED (o workspace que estava em foco).
+open_workspace() {
+  W_ID="" W_TAB="" W_PANE="" W_FOCUSED=""
+  if hcall workspace list; then
+    W_FOCUSED="$(jq -r '[.result.workspaces[]? | select(.focused == true) | .workspace_id][0] // empty' <<<"$HOUT")"
+  fi
+  hcall workspace create --cwd "$1" --label "$2" --no-focus || die "workspace create falhou: $(herr_msg)"
+  W_ID="$(jq -r '.result.workspace.workspace_id' <<<"$HOUT")"
+  W_TAB="$(jq -r '.result.tab.tab_id' <<<"$HOUT")"
+  W_PANE="$(jq -r '.result.root_pane.pane_id' <<<"$HOUT")"
+  hcall tab rename "$W_TAB" "$(meme_pick hq_tab 0)" || true
+}
+
+start_board() { # <run> <painel>
+  [ "${TROPA_NO_BOARD:-0}" != 1 ] || return 0
+  # O painel nasce com o ambiente do servidor do herdr, não com o deste
+  # processo: os caminhos efetivos vão na própria linha de comando.
+  local hbin
+  hbin="$(command -v "$HERDR" 2>/dev/null || printf '%s' "$HERDR")"
+  hcall pane run "$2" "$(printf 'env TROPA_STATE_ROOT=%q TROPA_CONFIG_DIR=%q TROPA_ROSTER=%q TROPA_MEMES=%q TROPA_HERDR_BIN=%q TROPA_BOARD_SECONDS=%q %q board %q' \
+    "$STATE_ROOT" "$CONF_DIR" "$ROSTER" "$MEMES" "$hbin" "${TROPA_BOARD_SECONDS:-20}" "$SELF" "$1")" || true
+}
+
 cmd_up() {
   [ $# -ge 1 ] || die "uso: tropa up <run> --repo <caminho>"
   local run="$1" repo="" label="" headless=0 max="" base=""
@@ -982,25 +1227,28 @@ cmd_up() {
   local f
   f="$(state_file "$run")"
   if [ -f "$f" ]; then
-    if [ "$(st "$run" '.closed')" = true ]; then die "run '$run' já foi encerrada; pegue um nome livre com 'tropa name'"; fi
-    if [ -n "$repo" ]; then
-      local want have
-      want="$(git -C "$repo" rev-parse --path-format=absolute --git-common-dir 2>/dev/null)" || die "não é repositório git: $repo"
-      want="$(dirname -- "$want")"
-      have="$(st "$run" '.repo')"
-      [ "$want" = "$have" ] || die "a run '$run' é de outro repositório ($have); pegue um nome livre com 'tropa name'"
-    fi
+    if [ "$(st "$run" '.closed')" = true ]; then die "run '$run' já foi encerrada; para continuar nela, tropa reopen $run --repo <caminho>; para começar outra, pegue um nome livre com 'tropa name'"; fi
+    if [ -n "$repo" ]; then need_same_repo "$run" "$repo"; fi
     if [ -n "$max" ]; then st_update "$run" '.max = ($m | tonumber)' --arg m "$max"; fi
     if [ -n "$base" ]; then st_update "$run" '.base = $b' --arg b "$base"; fi
-    if uses_herdr "$run" && hcall workspace get "$(st "$run" '.workspace.id')"; then
-      st "$run" '{run, repo, base: (.base // .main), max: (.max // 4), workspace: .workspace.id, label: .workspace.label, resumed: true}'
-      return 0
-    fi
+    # Retomar conta como atividade, para o sweep não fechar a run logo depois.
+    local resumed
+    resumed="- $(now): tropa up (retomada)"
     if ! uses_herdr "$run"; then
+      printf '%s\n' "$resumed" >>"$(run_dir "$run")/flavio.md"
       st "$run" '{run, repo, base: (.base // .main), max: (.max // 4), herdr: false, resumed: true}'
       return 0
     fi
-    die "a run '$run' existe mas o workspace sumiu; recrie com outro nome"
+    ws_look "$run"
+    case "$WS_STATE" in
+      alive)
+        printf '%s\n' "$resumed" >>"$(run_dir "$run")/flavio.md"
+        st "$run" '{run, repo, base: (.base // .main), max: (.max // 4), workspace: .workspace.id, label: .workspace.label, resumed: true}'
+        return 0
+        ;;
+      unknown) die "o herdr não disse se o workspace de '$run' ainda existe; tente de novo" ;;
+    esac
+    die "a run '$run' está aberta mas o workspace sumiu; reabra com tropa reopen $run --repo <caminho>, ou encerre com tropa down $run"
   fi
 
   [ -n "$repo" ] || die "up: --repo é obrigatório"
@@ -1021,21 +1269,14 @@ cmd_up() {
   fi
   mkdir -p -- "$(run_dir "$run")"
   [ -n "$label" ] || label="$(meme_pick workspace_names "$(name_index "$run")")"
-  local herdr=false ws="" tab="" pane="" focused=""
-  if [ "$headless" = 0 ] && [ "${HERDR_ENV:-}" = 1 ] && command -v "$HERDR" >/dev/null 2>&1; then
+  local herdr=false W_ID="" W_TAB="" W_PANE="" W_FOCUSED=""
+  if [ "$headless" = 0 ] && in_herdr; then
     herdr=true
-    if hcall workspace list; then
-      focused="$(jq -r '[.result.workspaces[]? | select(.focused == true) | .workspace_id][0] // empty' <<<"$HOUT")"
-    fi
-    hcall workspace create --cwd "$repo" --label "$label" --no-focus || die "workspace create falhou: $(herr_msg)"
-    ws="$(jq -r '.result.workspace.workspace_id' <<<"$HOUT")"
-    tab="$(jq -r '.result.tab.tab_id' <<<"$HOUT")"
-    pane="$(jq -r '.result.root_pane.pane_id' <<<"$HOUT")"
-    hcall tab rename "$tab" "$(meme_pick hq_tab 0)" || true
+    open_workspace "$repo" "$label"
   fi
 
   jq -n --arg run "$run" --arg repo "$repo" --arg main "$main" --argjson herdr "$herdr" \
-    --arg ws "$ws" --arg tab "$tab" --arg pane "$pane" --arg label "$label" --arg focused "$focused" \
+    --arg ws "$W_ID" --arg tab "$W_TAB" --arg pane "$W_PANE" --arg label "$label" --arg focused "$W_FOCUSED" \
     --arg at "$(now)" --arg version "$VERSION" --arg base "$base" --argjson max "${max:-4}" \
     '{version: 1, tropa: $version, run: $run, repo: $repo, main: $main, base: $base, max: $max, herdr: $herdr,
       workspace: {id: $ws, tab: $tab, pane: $pane, label: $label, focused_before: $focused},
@@ -1045,14 +1286,7 @@ cmd_up() {
   diary="$(run_dir "$run")/flavio.md"
   [ -e "$diary" ] || printf '# %s (%s)\n\n- %s: tropa up\n' "$run" "$(basename -- "$repo")" "$(now)" >"$diary"
 
-  if [ "$herdr" = true ] && [ "${TROPA_NO_BOARD:-0}" != 1 ]; then
-    # O painel nasce com o ambiente do servidor do herdr, não com o deste
-    # processo: os caminhos efetivos vão na própria linha de comando.
-    local hbin
-    hbin="$(command -v "$HERDR" 2>/dev/null || printf '%s' "$HERDR")"
-    hcall pane run "$pane" "$(printf 'env TROPA_STATE_ROOT=%q TROPA_CONFIG_DIR=%q TROPA_ROSTER=%q TROPA_MEMES=%q TROPA_HERDR_BIN=%q TROPA_BOARD_SECONDS=%q %q board %q' \
-      "$STATE_ROOT" "$CONF_DIR" "$ROSTER" "$MEMES" "$hbin" "${TROPA_BOARD_SECONDS:-20}" "$SELF" "$run")" || true
-  fi
+  if [ "$herdr" = true ]; then start_board "$run" "$W_PANE"; fi
   st "$run" '{run, repo, main, base: (if .base == "" then .main else .base end), max, herdr, workspace: .workspace.id, label: .workspace.label, state: input_filename}'
 }
 
@@ -1073,13 +1307,14 @@ cmd_runs() {
   if [ "${1:-}" = --all ]; then all=1; fi
   for f in "$STATE_ROOT"/*/state.json; do
     [ -f "$f" ] || continue
-    rows="$(jq --argjson all "$all" --slurpfile s "$f" --arg dir "$(dirname -- "$f")" \
-      '($s[0]) as $r | if ($all == 1) or ($r.closed != true) then . + [{
-        run: $r.run, repo: $r.repo, closed: ($r.closed // false), created_at: $r.created_at,
+    rows="$(jq --argjson all "$all" --slurpfile s "$f" --arg dir "$(dirname -- "$f")" --arg re "$DONE_PHASE" \
+      '($s[0]) as $r | if ($all == 1) or ($r.closed != true) or ($r.closed_by == "sweep") then . + [{
+        run: $r.run, repo: $r.repo, closed: ($r.closed // false), closed_by: $r.closed_by, created_at: $r.created_at,
         base: (if ($r.base // "") == "" then $r.main else $r.base end), workspace: $r.workspace.id,
         tasks: ($r.tasks | length),
         running: ([$r.tasks[] | select(.step.status == "running")] | length),
         merged: ([$r.tasks[] | select((.phase // "") | startswith("merged"))] | length),
+        resolved: ([$r.tasks[] | select((.phase // "") | test($re))] | length),
         diary: ($dir + "/flavio.md"), queue: ($dir + "/queue.json")}] else . end' <<<"$rows")"
   done
   jq 'sort_by(.created_at)' <<<"$rows"
@@ -1103,6 +1338,7 @@ cmd_deploy() {
     esac
   done
   need_open_run "$run"
+  need_ws "$run"
   valid_task "$task"
   [ -n "$dino" ] || die "deploy: --dino é obrigatório"
   need_dino "$dino"
@@ -1119,7 +1355,7 @@ cmd_deploy() {
     idx="$(tget "$run" "$task" '.index')"
     wt="$(tget "$run" "$task" '.worktree')"
     branch="$(tget "$run" "$task" '.branch')"
-    [ -d "$wt" ] || die "a worktree de $task sumiu: $wt"
+    own_wt "$run" "$task" || die "a worktree de $task sumiu, ou agora é de outra run: $wt"
   fi
   check_capacity "$run" "$dino" "$task" "$force"
   if [ "$exists" != true ]; then
@@ -1140,6 +1376,7 @@ cmd_deploy() {
     mkdir -p -- "$root"
     git -C "$repo" worktree add -q -b "$branch" "$wt" "$base" >&2
     wt="$(cd -- "$wt" && pwd -P)"
+    printf '%s\n' "$run/$task" >"$(git -C "$wt" rev-parse --absolute-git-dir)/tropa-lane"
   fi
   mkdir -p -- "$dir"
   if [ "$(readlink -f -- "$spec")" != "$(readlink -f -- "$dir/spec.md" 2>/dev/null || true)" ]; then
@@ -1184,7 +1421,7 @@ cmd_review() {
       *) die "review: opção desconhecida: $1" ;;
     esac
   done
-  need_task "$run" "$task"; need_open_run "$run"
+  need_task "$run" "$task"; need_open_run "$run"; need_settled "$run" "$task"; need_ws "$run"
   [ "$(tget "$run" "$task" '.step.status')" != running ] || die "$task tem passo em andamento; espere antes de revisar"
   local own kind wt dir model=""
   own="$(tget "$run" "$task" '.dino')"
@@ -1196,8 +1433,9 @@ cmd_review() {
   else
     kind=cross
   fi
-  check_capacity "$run" "$dino" "$task" "$force"
   wt="$(tget "$run" "$task" '.worktree')"
+  own_wt "$run" "$task" || die "a worktree de $task sumiu, ou agora é de outra run: $wt"
+  check_capacity "$run" "$dino" "$task" "$force"
   dir="$(tget "$run" "$task" '.dir')"
 
   L_RUN="$run" L_TASK="$task" L_DINO="$dino" L_LEVEL="$level" L_KIND="$kind"
@@ -1224,7 +1462,7 @@ cmd_fix() {
       *) die "fix: opção desconhecida: $1" ;;
     esac
   done
-  need_task "$run" "$task"; need_open_run "$run"
+  need_task "$run" "$task"; need_open_run "$run"; need_settled "$run" "$task"; need_ws "$run"
   [ -n "$file" ] && [ -s "$file" ] || die "fix: --file precisa apontar para os achados"
   [ "$(tget "$run" "$task" '.step.status')" != running ] || die "$task tem passo em andamento"
   local own dino other="" wt dir step fixes expect prompt model=""
@@ -1232,8 +1470,9 @@ cmd_fix() {
   dino="${fdino:-$own}"
   need_dino "$dino"
   if [ "$dino" != "$own" ]; then other=1; fi
-  check_capacity "$run" "$dino" "$task" "$force"
   wt="$(tget "$run" "$task" '.worktree')"
+  own_wt "$run" "$task" || die "a worktree de $task sumiu, ou agora é de outra run: $wt"
+  check_capacity "$run" "$dino" "$task" "$force"
   dir="$(tget "$run" "$task" '.dir')"
   if [ -n "$other" ]; then
     level="${level:-exec}"
@@ -1295,6 +1534,9 @@ cmd_fix() {
   L_MODEL="$model" L_WT="$wt" L_DIR="$dir" L_IDX="$(tget "$run" "$task" '.index')" L_FP=""
   L_REUSE_TAB="" L_REUSE_PANE=""
   if [ -z "$other" ] && [ -n "${pane:-}" ] && uses_herdr "$run" && hcall pane get "$pane"; then
+    # Só um shell recebe a linha da guarda; na tela de um agente ela viraria prompt.
+    [ -z "$(jq -r '.result.pane.agent // empty' <<<"$HOUT")" ] \
+      || die "o painel $pane tem um agente que não é o do passo anterior; tropa recall $run $task e mande de novo"
     L_REUSE_TAB="$tab" L_REUSE_PANE="$pane"
   fi
   st_update "$run" '.tasks[$t].phase = $p' --arg t "$task" --arg p "$step"
@@ -1439,7 +1681,11 @@ cmd_wait() {
 
   if [ "$close" = 1 ] && [ -n "$tab" ] && { [ "$kind" = review ] || [ "$kind" = cross ]; } \
     && [ "$status" != timeout ] && [ "$status" != blocked ]; then
-    close_tab "$run" "$task" "$tab"
+    # Aba que não fechou fica para o recall; o resultado da espera sai igual.
+    ws_look "$run"
+    if [ "$WS_STATE" = alive ] && [ "$(guest_tabs "$run" 0 | jq --arg b "$tab" 'any(.[]; .tab == $b)')" = false ]; then
+      close_tab "$run" "$task" "$tab" || true
+    fi
   fi
   ws_tokens "$run"
   local hint=""
@@ -1538,7 +1784,7 @@ cmd_prompt() {
   [ $# -ge 3 ] || die "uso: tropa prompt <run> <tarefa> [--exec|--resend] <texto>"
   local run="$1" task="$2" agent=""
   shift 2
-  need_task "$run" "$task"; need_open_run "$run"
+  need_task "$run" "$task"; need_open_run "$run"; need_settled "$run" "$task"
   if [ "$1" = --resend ]; then
     cmd_unblock "$run" "$task"
     return
@@ -1703,7 +1949,7 @@ cmd_changes() {
   local wt base listed files untracked commits out="[]" f p ok scoped=false
   wt="$(tget "$run" "$task" '.worktree')"
   base="$(tget "$run" "$task" '.base_sha')"
-  [ -d "$wt" ] || die "a worktree de $task sumiu: $wt"
+  own_wt "$run" "$task" || die "a worktree de $task sumiu, ou agora é de outra run: $wt"
   listed="$(lane_files "$wt" "$base")" ||
     die "não deu para listar o que $task mudou (o git falhou em $wt; veja o aviso acima). Não trate a lane como vazia."
   files="$(jq -Rn '[inputs | select(length > 0)]' <<<"$listed")"
@@ -2017,6 +2263,25 @@ cmd_mark() {
   need_task "$run" "$task"
   st_update "$run" '.tasks[$t].phase = $p | .tasks[$t].phase_note = $n | .tasks[$t].phase_at = $at' \
     --arg t "$task" --arg p "$phase" --arg n "$note" --arg at "$(now)"
+  # Lane resolvida não precisa mais de aba. Fechar aqui, e não só no clean ou no
+  # down, é o que impede as abas de se acumularem quando o Flávio pula um dos
+  # dois. Uma correção que apareça depois abre aba nova sozinha.
+  if [[ "$phase" =~ $DONE_PHASE ]]; then
+    local busy=0
+    if [ "$(st "$run" '.tasks[$t].tabs // [] | length' --arg t "$task")" != 0 ]; then
+      ws_look "$run"
+      lane_busy "$run" "$task" || busy=$?
+      if [ "$busy" = 1 ]; then
+        recall_lane "$run" "$task" 0 || true
+      else
+        warn "$task: não fechei as abas porque o agente ainda trabalha (ou o herdr não respondeu); depois rode tropa recall $run $task"
+      fi
+    fi
+    if [ "$(pending_lanes "$run")" = 0 ] && [ -z "$(queue_left "$run")" ] && [ "$(st "$run" '.closed')" != true ]; then
+      printf 'Zerou: %s lane(s) de %s, todas resolvidas, e nada na fila. Encerre agora, antes do relatório e antes de esperar o Andre: tropa down %s\n' \
+        "$(st "$run" '.tasks | length')" "$run" "$run"
+    fi
+  fi
   ws_tokens "$run"
 }
 
@@ -2057,21 +2322,69 @@ cmd_notify() {
   printf '%s\n' "$msg"
 }
 
-cmd_recall() {
-  [ $# -ge 2 ] || die "uso: tropa recall <run> <tarefa>"
-  local run="$1" task="$2" tab
-  need_task "$run" "$task"
+# stop_runner <run> <tarefa>: derruba o CLI de um passo headless. O TERM vai para
+# o `timeout` do runner, que o repassa ao grupo dele; assim o runner ainda grava o
+# código de saída, e quem espera o passo termina e solta a trava da run.
+stop_runner() {
+  local pid cli rcf pidf i
+  [ "$(tget "$1" "$2" '.step.mode')" != agent ] && [ "$(tget "$1" "$2" '.step.status')" = running ] || return 0
+  rcf="$(tget "$1" "$2" '.step.rc')"
+  pidf="$(tget "$1" "$2" '.step.pid_file')"
+  if [ -s "$rcf" ] || runner_gone "$pidf" "${rcf%.rc}.sh" "$(tget "$1" "$2" '.step.started_epoch')" "$rcf"; then return 0; fi
+  pid="$(tr -dc '0-9' <"$pidf" 2>/dev/null || true)"
+  cli="$([ -z "$pid" ] || pgrep -P "$pid" -x timeout || true)"
+  if [ -n "$cli" ]; then
+    kill -TERM "$cli" 2>/dev/null || true
+    for i in {1..50}; do
+      [ ! -s "$rcf" ] || return 0
+      # O CLI que ignora o TERM leva KILL; o timeout é o líder do grupo.
+      if [ "$i" = 25 ]; then kill -KILL -- "-$cli" 2>/dev/null || true; fi
+      sleep 0.2
+    done
+  fi
+  warn "o processo do passo de $2 não parou${pid:+ (pid $pid)}"
+  return 1
+}
+
+# recall_lane <run> <tarefa> <force> (depois do ws_look): fecha as abas da lane,
+# ou derruba o passo numa run headless. Devolve 1 se alguma aba ficou aberta; ela
+# continua no estado para a próxima tentativa.
+recall_lane() {
+  local run="$1" task="$2" force="$3" tab guests ok=0
   if uses_herdr "$run"; then
+    if [ "$WS_STATE" = gone ]; then
+      # O workspace foi embora e levou as abas: só o estado sobrou.
+      st_update "$run" '.tasks[$t].tabs = []' --arg t "$task"
+    fi
+    guests="$(guest_tabs "$run" "$force")"
     while IFS= read -r tab; do
       [ -n "$tab" ] || continue
-      close_tab "$run" "$task" "$tab"
+      if [ "$(jq --arg b "$tab" 'any(.[]; .tab == $b)' <<<"$guests")" = true ]; then
+        warn "a aba $tab de $task tem também um agente que não é da tropa; ficou aberta"
+        ok=1
+        continue
+      fi
+      close_tab "$run" "$task" "$tab" || ok=1
     done < <(st "$run" '[.tasks[$t].tabs // [] | .[].tab] | unique | .[]' --arg t "$task")
+  else
+    stop_runner "$run" "$task" || ok=1
   fi
+  # blocked também: sem aba não há sessão travada, e a conta fica livre.
   st_update "$run" '.tasks[$t].recalled_at = $at
-    | if .tasks[$t].step.status == "running" then .tasks[$t].step.status = "recalled" else . end' \
-    --arg t "$task" --arg at "$(now)"
+    | if .tasks[$t].step.status | IN("running", "blocked") then .tasks[$t].step.status = "recalled" else . end' \
+    --arg t "$task" --arg at "$(now)" || ok=1
+  return "$ok"
+}
+
+cmd_recall() {
+  [ $# -ge 2 ] || die "uso: tropa recall <run> <tarefa>"
+  local run="$1" task="$2" ok=true
+  need_task "$run" "$task"
+  if uses_herdr "$run"; then ws_look "$run"; fi
+  recall_lane "$run" "$task" 0 || ok=false
   ws_tokens "$run"
-  jq -n --arg t "$task" '{task: $t, recalled: true}'
+  jq -n --arg t "$task" --argjson ok "$ok" '{task: $t, recalled: $ok}'
+  [ "$ok" = true ]
 }
 
 # Remove a worktree e apaga a branch só quando ela já está no master. Uma lane
@@ -2083,15 +2396,24 @@ cmd_clean() {
   shift 2
   if [ "${1:-}" = --force ]; then force=1; fi
   need_task "$run" "$task"
-  if [ "$(st "$run" '.tasks[$t].tabs // [] | length' --arg t "$task")" != 0 ]; then
-    cmd_recall "$run" "$task" >/dev/null
+  local repo wt branch main removed=false deleted=false busy=0
+  # O mark deixa a aba de quem ainda trabalha; o clean, que vem logo depois, não
+  # pode passar por cima.
+  if uses_herdr "$run"; then ws_look "$run"; fi
+  if [ "$force" = 0 ]; then
+    lane_busy "$run" "$task" || busy=$?
+    [ "$busy" = 1 ] || die "$task: o agente ainda trabalha (ou o herdr não respondeu); nada foi removido. Espere, ou recolha antes (tropa recall $run $task)"
   fi
-  local repo wt branch main removed=false deleted=false
+  if [ "$(st "$run" '.tasks[$t].tabs // [] | length' --arg t "$task")" != 0 ]; then
+    recall_lane "$run" "$task" "$force" || [ "$force" = 1 ] || die "$task ainda tem aba aberta; nada foi removido"
+  fi
   repo="$(st "$run" '.repo')"
   main="$(st "$run" '.main')"
   wt="$(tget "$run" "$task" '.worktree')"
   branch="$(tget "$run" "$task" '.branch')"
   if [ -d "$wt" ]; then
+    own_wt "$run" "$task" || die "a worktree $wt agora é de outra run; nada foi removido"
+    if [ "$force" = 0 ] && uses_herdr "$run" && agent_in "$wt"; then die "há um agente aberto em $wt; nada foi removido"; fi
     if [ "$force" = 1 ]; then
       git -C "$repo" worktree remove --force "$wt"
     else
@@ -2113,26 +2435,157 @@ cmd_clean() {
   jq -n --arg t "$task" --argjson r "$removed" --argjson d "$deleted" '{task: $t, worktree_removed: $r, branch_deleted: $d}'
 }
 
-cmd_down() {
-  [ $# -ge 1 ] || die "uso: tropa down <run> [--keep-worktrees]"
-  local run="$1" keep=0
-  shift
-  if [ "${1:-}" = --keep-worktrees ]; then keep=1; fi
-  need_run "$run"
-  local repo main task wt branch porcelain reason cleaned="[]" kept="[]"
-  repo="$(st "$run" '.repo')"
-  main="$(st "$run" '.main')"
+# close_ws <run> <force> <auto>: fecha as abas das lanes e o workspace. Sai em
+# D_WS (closed; gone, quando alguém já tinha fechado; kept, quando sobrou aba que
+# não é da tropa; failed), D_FOREIGN (essas abas) e D_REFOCUSED. O ws_look e a
+# checagem de agente trabalhando já foram feitos por quem chama.
+close_ws() {
+  local run="$1" force="$2" auto="$3" task tab rc ws busy focused
+  D_WS=failed D_FOREIGN="[]" D_REFOCUSED=false
   while IFS= read -r task; do
     [ -n "$task" ] || continue
-    cmd_recall "$run" "$task" >/dev/null
+    # Fechar leva alguns segundos por aba: olha de novo antes de cada lane.
+    if [ "$(st "$run" '.tasks[$t].tabs // [] | length' --arg t "$task")" != 0 ]; then
+      ws_look "$run"
+      if [ "$auto" = 1 ] && [ "$WS_FOCUS" = true ]; then
+        warn "o Andre abriu o workspace da run $run enquanto ela fechava; o resto fica para depois."
+        return 0
+      fi
+      rc=0
+      if [ "$force" = 0 ]; then lane_busy "$run" "$task" || rc=$?; else rc=1; fi
+      if [ "$rc" != 1 ]; then
+        warn "$task voltou a trabalhar enquanto a run fechava (ou o herdr não respondeu); parei aqui, a run continua aberta."
+        return 0
+      fi
+    fi
+    recall_lane "$run" "$task" "$force" || true
+  done < <(st "$run" '.tasks | keys[]')
+
+  ws_look "$run"
+  if [ "$WS_STATE" = gone ]; then D_WS=gone; return 0; fi
+  if [ "$WS_STATE" = unknown ]; then
+    warn "o herdr não respondeu ($(herr_msg)). As abas voltam com ele, então a run continua aberta; rode tropa down $run de novo."
+    return 0
+  fi
+  if [ "$auto" = 1 ] && [ "$WS_FOCUS" = true ]; then
+    warn "o Andre abriu o workspace da run $run enquanto ela fechava; fica para depois."
+    return 0
+  fi
+  if [ "$force" = 0 ]; then
+    rc=0
+    busy="$(busy_lanes "$run")" || rc=$?
+    if [ -n "$busy" ] || [ "$rc" != 0 ]; then
+      warn "há agente trabalhando enquanto a run fechava (${busy:-o herdr não disse onde}); parei aqui, a run continua aberta."
+      return 0
+    fi
+  fi
+  ws="$(st "$run" '.workspace.id')"
+  D_FOREIGN="$(guest_tabs "$run" "$force")"
+  if [ "$D_FOREIGN" != "[]" ]; then
+    # O workspace fica por causa da aba alheia, mas só com ela.
+    while IFS= read -r tab; do
+      [ -n "$tab" ] || continue
+      if ! hcall tab close "$tab" && [ "$(herr)" != tab_not_found ]; then
+        warn "tab close $tab: $(herr_msg). A run continua aberta; rode tropa down $run de novo."
+        return 0
+      fi
+    done < <(jq -r --argjson g "$D_FOREIGN" '(map(.tab) - ($g | map(.tab)))[]' <<<"$WS_TABS")
+    D_WS=kept
+    return 0
+  fi
+  # Fechar um workspace sem foco não mexe no foco (conferido no herdr 0.8.2).
+  # Só quando o Andre está olhando o workspace da tropa o foco vai parar no
+  # vizinho; aí ele volta para onde estava no `up`, se ainda existir.
+  focused="$(st "$run" '.workspace.focused_before // empty')"
+  if hcall workspace close "$ws"; then
+    D_WS=closed
+    if [ "$WS_FOCUS" = true ] && [ -n "$focused" ] && [ "$focused" != "$ws" ] \
+      && [ "$(jq -r --arg w "$focused" 'index($w) != null' <<<"$WS_IDS")" = true ]; then
+      hcall workspace focus "$focused" && D_REFOCUSED=true
+    fi
+  elif [ "$(herr)" = workspace_not_found ]; then
+    D_WS=gone
+  else
+    warn "workspace close $ws: $(herr_msg). A run continua aberta; rode tropa down $run de novo."
+  fi
+  return 0
+}
+
+# down: encerra a run. Fecha as abas e o workspace e remove as worktrees que já
+# entraram no master. O que ficou (não mergeado, com alteração, entregue ao
+# Andre) continua no disco, e `tropa reopen` retoma dali; por isso não há motivo
+# para segurar a run aberta esperando uma resposta.
+#
+# Sem --force, recusa com agente trabalhando e deixa o workspace de pé se há nele
+# aba que não é da tropa. --sweep é o modo de quem fecha sem ninguém olhando: só
+# fecha abas, não remove worktree nenhuma e larga a run se o Andre está nela.
+cmd_down() {
+  [ $# -ge 1 ] || die "uso: tropa down <run> [--keep-worktrees] [--force]"
+  local run="$1" keep=0 force=0 auto=0
+  shift
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --keep-worktrees) keep=1; shift ;;
+      --force) force=1; shift ;;
+      --sweep) auto=1; shift ;;
+      *) die "down: opção desconhecida: $1" ;;
+    esac
+  done
+  need_run "$run"
+  local repo main left busy rc=0 closing=false
+  local D_WS=none D_FOREIGN="[]" D_REFOCUSED=false WS_STATE=gone WS_FOCUS=false WS_IDS="[]" WS_TABS="[]" WS_PANES="[]"
+  repo="$(st "$run" '.repo')"
+  main="$(st "$run" '.main')"
+  # Uma run encerrada volta aqui para limpar worktree, ou para fechar o workspace
+  # que ficou de pé (por causa de uma aba alheia, ou porque um tropa antigo dizia
+  # que encerrou mesmo quando o herdr recusava).
+  if [ "$(st "$run" '.closed')" != true ]; then closing=true; fi
+  if uses_herdr "$run"; then
+    ws_look "$run"
+    case "$closing$WS_STATE" in
+      falsealive) closing=true ;;
+      falseunknown) warn "o herdr não respondeu ($(herr_msg)); não sei se sobrou aba da run $run" ;;
+    esac
+  fi
+  if [ "$closing" = true ]; then
+    if [ "$force" = 0 ]; then
+      busy="$(busy_lanes "$run")" || rc=$?
+      [ -z "$busy" ] || die "ainda há agente trabalhando em: $busy. Espere (tropa wait), recolha a lane (tropa recall) ou use --force"
+      [ "$rc" = 0 ] || die "o herdr não disse se há agente trabalhando em $run; nada foi fechado. Tente de novo, ou use --force"
+      if [ "$auto" = 1 ] && [ "$WS_FOCUS" = true ]; then die "o workspace da run $run está em foco; nada foi fechado"; fi
+    fi
+    left="$(queue_left "$run")"
+    [ -z "$left" ] || warn "a fila ainda tem tarefa que não foi para o campo: $left"
+    if uses_herdr "$run"; then
+      close_ws "$run" "$force" "$auto"
+    fi
+    if [ "$D_WS" = failed ]; then
+      jq -n --argjson o "$D_FOREIGN" '{workspace_closed: false, workspace: "failed", refocused: false, cleaned: [], kept: []}
+        + (if $o == [] then {} else {foreign_tabs: $o} end)'
+      return 1
+    fi
+  fi
+  st_update "$run" '.closed_at = (if .closed == true then .closed_at else $at end) | .closed = true | .closed_by = $by
+      | if $c then .workspace.kept = ($w == "kept") else . end' \
+    --arg at "$(now)" --arg by "$([ "$auto" = 1 ] && echo sweep || echo down)" --arg w "$D_WS" --argjson c "$closing"
+
+  local task wt branch phase porcelain reason cleaned="[]" kept="[]"
+  while IFS= read -r task; do
+    [ -n "$task" ] || continue
+    own_wt "$run" "$task" || continue
     wt="$(tget "$run" "$task" '.worktree')"
     branch="$(tget "$run" "$task" '.branch')"
-    [ -d "$wt" ] || continue
+    phase="$(tget "$run" "$task" '.phase')"
     # Só sai a worktree que o git disse que está limpa e cujo branch já está no
-    # main. Um git que falhou não diz nada: a worktree fica, com o motivo.
+    # main. Um git que falhou não diz nada: a worktree fica, com o motivo. A lane
+    # entregue fica mesmo vazia, para o `fix` depois da resposta do Andre.
     reason=""
-    if [ "$keep" = 1 ]; then
+    if [ "$auto" = 1 ]; then
+      reason="sweep"
+    elif [ "$keep" = 1 ]; then
       reason="keep-worktrees"
+    elif [[ "$phase" = handed-over* ]]; then
+      reason="handed-over"
     elif ! porcelain="$(git_out "$wt" status --porcelain)"; then
       reason="git-failed"
       warn "o git não conseguiu ver se $wt está limpa; mantida."
@@ -2140,37 +2593,155 @@ cmd_down() {
       reason="dirty"
     elif ! git_out "$repo" merge-base --is-ancestor "$branch" "$main" >/dev/null; then
       reason="not-merged"
-    fi
-    if [ -z "$reason" ]; then
-      cmd_clean "$run" "$task" >/dev/null
+    elif uses_herdr "$run" && agent_in "$wt"; then
+      reason="in-use"
+    # Processo à parte: dentro de um `if` a função rodaria sem o set -e.
+    elif "$SELF" clean "$run" "$task" >/dev/null; then
       cleaned="$(jq --arg t "$task" '. + [$t]' <<<"$cleaned")"
+      continue
     else
-      kept="$(jq --arg t "$task" --arg w "$wt" --arg r "$reason" '. + [{task: $t, worktree: $w, reason: $r}]' <<<"$kept")"
+      reason="clean-failed"
     fi
+    kept="$(jq --arg t "$task" --arg w "$wt" --arg r "$reason" '. + [{task: $t, worktree: $w, reason: $r}]' <<<"$kept")"
   done < <(st "$run" '.tasks | keys[]')
 
-  local closed=false refocused=false
-  if uses_herdr "$run"; then
-    local ws focused was_focused=false before_alive=false
-    ws="$(st "$run" '.workspace.id')"
-    focused="$(st "$run" '.workspace.focused_before')"
-    # Fechar um workspace sem foco não mexe no foco (conferido no herdr 0.8.2).
-    # Só quando o Andre está olhando o workspace da tropa o foco vai parar no
-    # vizinho; aí ele volta para onde estava no `up`, se ainda existir.
-    if [ -n "$ws" ] && hcall workspace list; then
-      [ "$(jq -r --arg w "$ws" '[.result.workspaces[]? | select(.focused == true) | .workspace_id] | index($w) != null' <<<"$HOUT")" = true ] \
-        && was_focused=true
-      [ -n "$focused" ] && [ "$(jq -r --arg w "$focused" '[.result.workspaces[]?.workspace_id] | index($w) != null' <<<"$HOUT")" = true ] \
-        && before_alive=true
-    fi
-    if [ -n "$ws" ] && hcall workspace close "$ws"; then closed=true; fi
-    if [ "$was_focused" = true ] && [ "$before_alive" = true ] && [ "$focused" != "$ws" ]; then
-      hcall workspace focus "$focused" && refocused=true
-    fi
+  jq -n --argjson c "$cleaned" --argjson k "$kept" --arg w "$D_WS" --argjson f "$D_REFOCUSED" --argjson o "$D_FOREIGN" \
+    --arg re "tropa reopen $run --repo $repo" \
+    '{workspace_closed: ($w == "closed" or $w == "gone"), workspace: $w, refocused: $f, cleaned: $c, kept: $k}
+      + (if $o == [] then {} else {foreign_tabs: $o} end)
+      + (if $k == [] then {} else {to_continue: $re} end)'
+}
+
+# reopen: volta a uma run encerrada para continuar o que ficou (o Andre
+# respondeu sobre uma lane entregue), ou a uma aberta cujo workspace alguém
+# fechou à mão. Abre workspace novo; worktrees, specs e diário são os mesmos. O
+# --repo é exigido porque um nome de run repetido já fez uma sessão abrir
+# worktree no repositório de outra (tb1207a, 2026-12-07).
+cmd_reopen() {
+  [ $# -ge 1 ] || die "uso: tropa reopen <run> --repo <caminho>"
+  local run="$1" repo=""
+  shift
+  while [ $# -gt 0 ]; do
+    case "$1" in
+      --repo) repo="$2"; shift 2 ;;
+      *) die "reopen: opção desconhecida: $1" ;;
+    esac
+  done
+  need_run "$run"
+  [ -n "$repo" ] || die "reopen: --repo é obrigatório, para conferir que a run é deste repositório"
+  need_same_repo "$run" "$repo"
+  local closed WS_STATE=gone
+  closed="$(st "$run" '.closed')"
+  if uses_herdr "$run"; then ws_look "$run"; fi
+  if [ "$closed" != true ] && { [ "$WS_STATE" = alive ] || ! uses_herdr "$run"; }; then die "a run '$run' já está aberta"; fi
+  if [ "$WS_STATE" = unknown ] && { [ "$closed" != true ] || in_herdr; }; then
+    die "o herdr não disse se o workspace de '$run' ainda existe; tente de novo"
   fi
-  st_update "$run" '.closed = true | .closed_at = $at' --arg at "$(now)"
-  jq -n --argjson c "$cleaned" --argjson k "$kept" --argjson w "$closed" --argjson f "$refocused" \
-    '{workspace_closed: $w, refocused: $f, cleaned: $c, kept: $k}'
+  local herdr=false W_ID="" W_TAB="" W_PANE="" W_FOCUSED=""
+  if in_herdr && [ "$WS_STATE" = alive ]; then
+    # O down deixou o workspace de pé por causa de uma aba alheia: volta para ele,
+    # com um QG novo. Abrir outro largaria este sem dono.
+    herdr=true
+    W_ID="$(st "$run" '.workspace.id')"
+    W_FOCUSED="$(st "$run" '.workspace.focused_before // ""')"
+    hcall tab create --workspace "$W_ID" --cwd "$(st "$run" '.repo')" --label "$(meme_pick hq_tab 0)" --no-focus \
+      || die "tab create falhou: $(herr_msg)"
+    W_TAB="$(jq -r '.result.tab.tab_id' <<<"$HOUT")"
+    W_PANE="$(jq -r '.result.root_pane.pane_id' <<<"$HOUT")"
+  elif in_herdr; then
+    herdr=true
+    open_workspace "$(st "$run" '.repo')" "$(st "$run" '.workspace.label')"
+  fi
+  st_update "$run" '.herdr = $h | .workspace += {id: $ws, tab: $tab, pane: $pane, focused_before: $focused}
+      | .closed = false | del(.closed_at, .closed_by, .workspace.kept) | .reopened_at = $at
+      | .tasks |= map_values(.tabs = [] | if .step.status == "running" or .step.status == "blocked" then .step.status = "recalled" else . end)' \
+    --argjson h "$herdr" --arg ws "$W_ID" --arg tab "$W_TAB" --arg pane "$W_PANE" --arg focused "$W_FOCUSED" --arg at "$(now)"
+  printf -- '- %s: tropa reopen\n' "$(now)" >>"$(run_dir "$run")/flavio.md"
+  if [ "$herdr" = true ]; then start_board "$run" "$W_PANE"; fi
+  ws_tokens "$run"
+  local task lanes="[]"
+  while IFS= read -r task; do
+    [ -n "$task" ] || continue
+    own_wt "$run" "$task" || continue
+    lanes="$(jq --arg t "$task" '. + [$t]' <<<"$lanes")"
+  done < <(st "$run" '.tasks | keys[]')
+  st "$run" '{run, repo, herdr, workspace: .workspace.id, label: .workspace.label, reopened: true, with_worktree: $l}' --argjson l "$lanes"
+}
+
+# sweep: a rede para quando o Flávio não encerra (a sessão caiu, bateu no limite
+# da conta, ficou esperando o Andre). Fecha as abas da run aberta com todas as
+# lanes resolvidas há SWEEP_DONE_MIN minutos, e da que está parada no meio há
+# SWEEP_IDLE_H horas. Não toca em run com agente trabalhando, no workspace em
+# foco nem em aba alheia, e não remove worktree: a run fica em `tropa runs` com
+# closed_by "sweep", até um `tropa down` limpar ou um `tropa reopen` retomar.
+# Atividade é o arquivo mais novo da pasta da run (estado, relatórios, diário).
+cmd_sweep() {
+  local dry=0
+  case "${1:-}" in
+    "") ;;
+    --dry-run) dry=1 ;;
+    *) die "uso: tropa sweep [--dry-run]" ;;
+  esac
+  [[ "$SWEEP_DONE_MIN" =~ ^[0-9]+$ ]] && [[ "$SWEEP_IDLE_H" =~ ^[0-9]+$ ]] || die "sweep: TROPA_SWEEP_DONE_MIN e TROPA_SWEEP_IDLE_H precisam ser números inteiros"
+  if ! hcall workspace list; then
+    warn "sweep: o herdr não respondeu ($(herr_msg)); nada a fazer"
+    return 0
+  fi
+  local WS_STATE WS_FOCUS WS_IDS WS_TABS WS_PANES
+  local f run last age total pending left why action busy rc out rows="[]" failed=0
+  for f in "$STATE_ROOT"/*/state.json; do
+    [ -f "$f" ] && [ "$(jq -r '.closed' "$f" 2>/dev/null)" = false ] || continue
+    run="$(basename -- "$(dirname -- "$f")")"
+    # O find reclama se um arquivo some no meio (o .tmp do estado); o que ele
+    # já imprimiu basta.
+    last="$({ find "$(dirname -- "$f")" -type f ! -name '*.lock' -printf '%T@\n' 2>/dev/null || true; } | LC_ALL=C awk '{t = int($1); if (t > m) m = t} END {print m + 0}')"
+    age=$(($(date +%s) - last))
+    total="$(st "$run" '.tasks | length')"
+    pending="$(pending_lanes "$run")"
+    left="$(queue_left "$run")"
+    if [ "$total" != 0 ] && [ "$pending" = 0 ] && [ -z "$left" ] && [ "$age" -ge $((SWEEP_DONE_MIN * 60)) ]; then
+      why="todas as lanes resolvidas, parada há $((age / 60)) min"
+    elif [ "$age" -ge $((SWEEP_IDLE_H * 3600)) ]; then
+      why="sem atividade há $((age / 3600)) h, $pending de $total lanes por resolver${left:+, na fila: $left}"
+    else
+      continue
+    fi
+    WS_STATE=gone WS_FOCUS=false WS_TABS="[]" WS_PANES="[]"
+    if uses_herdr "$run"; then ws_look "$run"; fi
+    rc=0
+    out=null
+    busy="$(busy_lanes "$run")" || rc=$?
+    if [ -n "$busy" ]; then
+      action="skip: agente trabalhando em $busy"
+    elif [ "$rc" != 0 ] || [ "$WS_STATE" = unknown ]; then
+      action="skip: o herdr não respondeu sobre a run"
+    elif [ "$WS_FOCUS" = true ]; then
+      action="skip: workspace em foco"
+    elif [ "$dry" = 1 ]; then
+      action="would-close"
+    else
+      out="$("$SELF" down "$run" --sweep)" || rc=$?
+      case "$rc" in
+        0)
+          action=closed
+          printf -- '- %s: tropa sweep fechou as abas da run (%s). Para continuar: tropa reopen %s --repo %s. Para só limpar: tropa down %s\n' \
+            "$(now)" "$why" "$run" "$(st "$run" '.repo')" "$run" >>"$(dirname -- "$f")/flavio.md"
+          ;;
+        "$EXIT_LOCKED") action="skip: outro comando do tropa em andamento na run" ;;
+        *)
+          action=failed
+          failed=1
+          # O que o down gravou no estado não é atividade: sem isto a próxima
+          # tentativa só viria horas depois.
+          touch -d "@$last" -- "$f"
+          ;;
+      esac
+    fi
+    rows="$(jq --arg r "$run" --arg a "$action" --arg w "$why" --argjson o "${out:-null}" \
+      '. + [{run: $r, action: $a, why: $w} + (if $o == null then {} else {down: $o} end)]' <<<"$rows")"
+  done
+  jq . <<<"$rows"
+  return "$failed"
 }
 
 cmd_roster() {
@@ -2300,10 +2871,44 @@ cmd_guard() {
     '{enabled: $on, dir: $dir, wrappers: $w, env: $env} + (if $c == {} then {} else {check: $c} end)'
 }
 
+# Trava por run: quem abre passo ou digita num agente segura a compartilhada, e
+# down e reopen pedem a exclusiva. Sem ela um deploy no meio de um fechamento
+# perderia o agente que acabou de abrir. O flock -o não passa o descritor
+# adiante: um servidor de build que o passo headless deixasse de pé seguraria a
+# trava para sempre.
+with_run_lock() { # <-s|-x> <comando> <run> [args...]
+  local mode="$1" rc=0
+  shift
+  if [ -n "${TROPA_RUN_LOCKED:-}" ] || ! [[ "${2:-}" =~ ^[a-z0-9_-]+$ ]] || [ ! -f "$(state_file "$2")" ]; then
+    unset TROPA_RUN_LOCKED
+    return 0
+  fi
+  local task busy="" wait=(-n)
+  if [ "$1" = down ] && [[ " $* " == *" --force "* ]] && ! uses_herdr "$2"; then
+    # Numa run headless o deploy segura a trava enquanto o CLI roda; encerrar à
+    # força é derrubar o CLI e esperar o deploy sair.
+    while IFS= read -r task; do
+      [ -z "$task" ] || stop_runner "$2" "$task" || true
+    done < <(st "$2" '.tasks | keys[]')
+    wait=(-w 15)
+  fi
+  TROPA_RUN_LOCKED=1 flock "$mode" "${wait[@]}" -o -E 75 "$(run_dir "$2")/run.lock" "$SELF" "$@" || rc=$?
+  if [ "$rc" = 75 ]; then
+    if ! uses_herdr "$2"; then busy="$(WS_TABS="[]" WS_PANES="[]" busy_lanes "$2")" || true; fi
+    warn "outro comando do tropa está em andamento na run $2${busy:+ (em campo: $busy)}; espere ele terminar e rode de novo"
+    rc="$EXIT_LOCKED"
+  fi
+  exit "$rc"
+}
+
 main() {
   need jq
   need git
   need flock
+  case "${1:-}" in
+    deploy | review | fix | prompt | unblock) with_run_lock -s "$@" ;;
+    down | reopen) with_run_lock -x "$@" ;;
+  esac
   local cmd="${1:-help}"
   if [ $# -gt 0 ]; then shift; fi
   case "$cmd" in
@@ -2327,6 +2932,8 @@ main() {
     recall) cmd_recall "$@" ;;
     clean) cmd_clean "$@" ;;
     down) cmd_down "$@" ;;
+    reopen) cmd_reopen "$@" ;;
+    sweep) cmd_sweep "$@" ;;
     roster) cmd_roster "$@" ;;
     smoke) cmd_smoke "$@" ;;
     guard) cmd_guard "$@" ;;

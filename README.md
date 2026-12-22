@@ -148,6 +148,7 @@ Rodam em ordem de nome, e a numeração importa.
 | `73-gyb-mail-backup.sh` | instala o GYB do código-fonte (venv do uv), o wrapper `gyb` e o `mail-backup-sync`; liga o `mail-backup.timer` quando o `~/.config/gyb` já voltou |
 | `75-printers.sh` | recria as filas do CUPS listadas em `EZOMAR_PRINTERS` (`nome\|uri`, driver IPP Everywhere) |
 | `76-claude-auth-preflight.sh` | instala o unit que avisa de perfis deslogados antes do herdr subir |
+| `88-tropa-sweep.sh` | liga o timer que encerra as runs do `tropa` que ficaram abertas sem dono (`tropa sweep`, a cada 30 minutos; worktree com trabalho pendente fica) |
 | `77-luks-trim.sh` | faz o TRIM atravessar o LUKS do root. Onde existe `/etc/default/limine`, acrescenta `allow-discards` ao `cryptdevice=` e roda `limine-update`; no Omarchy 4.6.1, que não tem esse arquivo e já sobe com discard no cmdline, só confirma e sai |
 | `78-pw-keepalive.sh` | daemon que mantém as sessões do 1Password e Bitwarden vivas |
 | `80-oom-guard.sh` | sysrq e reserva de root; os limites de cgroup são opt-in |
