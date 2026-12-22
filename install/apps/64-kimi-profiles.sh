@@ -36,10 +36,10 @@ set -euo pipefail
 #
 # Botões:
 #   EZOMAR_KIMI_PROFILES   contas além da padrão (padrão: "personal")
-#   EZOMAR_KIMI_MODEL      modelo padrão das contas extras (padrão: kimi-code/k3)
+#   EZOMAR_KIMI_MODEL      modelo padrão das contas extras (padrão: kimi-code/k3.1-pro)
 
 PROFILES="${EZOMAR_KIMI_PROFILES:-personal}"
-MODEL="${EZOMAR_KIMI_MODEL:-kimi-code/k3}"
+MODEL="${EZOMAR_KIMI_MODEL:-kimi-code/k3.1-pro}"
 DEFAULT_HOME="$HOME/.kimi-code"
 ROOT="$HOME/.kimi-code-profiles"
 SNIPPET="$HOME/.config/zsh/kimi-profiles.zsh"
