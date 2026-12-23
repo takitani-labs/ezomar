@@ -633,11 +633,11 @@ step_zeus_mount() {
   die "shares do ZEUS sem credencial. Depois de gravar a senha, rode o format-day de novo."
 }
 
-# 72 e 76 precisam do gh logado (o ezdora é privado) e o 64 precisa do clone
+# 60, 72 e 76 precisam do gh logado (o ezdora é privado) e o 64 precisa do clone
 # canônico do ezomar para gravar o caminho do hook que o chezmoi espera. As três
 # coisas só existem depois do restore-ai e do restore-repos.
 step_repo_modules() {
-  EZOMAR_INSTALL_ONLY='64-claude-quota-failover.sh 72-tools-repo.sh 76-claude-auth-preflight.sh' \
+  EZOMAR_INSTALL_ONLY='60-gh-extensions.sh 64-claude-quota-failover.sh 72-tools-repo.sh 76-claude-auth-preflight.sh' \
     bash "$REPO_DIR/install/apps.sh"
 }
 

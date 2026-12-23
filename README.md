@@ -131,6 +131,7 @@ Rodam em ordem de nome, e a numeração importa.
 | `58-npm-ai-clis.sh` | `codex`, `gemini` e `grok` via npm, em `~/.npm-global`. Sem `--allow-scripts`: o aviso do npm 12 sobre install scripts bloqueados é esperado. Depois de instalar, chama `--version` de cada um e só avisa se algum não responder |
 | `59-mise-tools.sh` | roda `mise install` para o que o `~/.config/mise/config.toml` dos dotfiles declara, e é de onde vem o `gh`. Falha se o `~/.gitconfig` usa o shim do `gh` como credential helper e o shim não responde. Instala o kimi se faltar (`EZOMAR_INSTALL_KIMI=false` pula) |
 | `60-cliproxyapi.sh` | instala a API local para as subscriptions de IA, sua config secreta e unit de usuário |
+| `60-gh-extensions.sh` | instala as extensões do `gh` listadas em `EZOMAR_GH_EXTENSIONS` (padrão: `github/gh-gei`, o importador oficial de repositórios entre orgs). Sem login no `gh`, se adia, e o format-day roda de novo depois do restore |
 | `61-ai-usagebar.sh` | instala só o binário ai-usagebar, usado como backend de quotas pelo painel nativo |
 | `62-cliproxyapi-exato.sh` | cria a segunda instância do CLIProxyAPI para a conta Codex de trabalho |
 | `62-omarchy-plugins.sh` | restaura os plugins de usuário do omarchy-shell listados em `EZOMAR_OMARCHY_PLUGINS` (clone git ou cópia de um built-in) |
