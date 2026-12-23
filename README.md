@@ -143,6 +143,7 @@ Rodam em ordem de nome, e a numeração importa.
 | `66-claude-profile-restore.sh` | instala o mapa de sessão para o herdr restaurar cada pane no perfil Claude correto |
 | `67-herdr-integrations.sh` | instala os hooks oficiais de session id em todos os profiles Claude, no Codex e em cada conta Kimi |
 | `68-pidbox.sh` | opt-in: guard de namespace de PID contra `kill(-1)` de suítes de teste |
+| `69-herdr-open-files.sh` | liga no herdr o plugin que abre link de arquivo local (`file://`) com Ctrl+clique: HTML, PDF, imagem e Office no aplicativo padrão, compactado na pasta onde está; o Codex só manda esses links a partir da 0.180.0 |
 | `69-herdr-profile-switch.sh` | instala `Ctrl+B, A` para trocar a conta do Codex ou Claude sem perder a sessão |
 | `70-collie.sh` | instala opcionalmente o plugin Collie, sem publicar o bridge |
 | `71-tropa.sh` | instala o `tropa`, helper do skill `tropadobolsonaro` (uma worktree e uma aba do herdr por tarefa, tocadas por agentes que não são Claude), e o elenco e os memes em `~/.config/tropa` sem pisar em edição local |

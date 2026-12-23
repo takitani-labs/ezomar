@@ -78,6 +78,7 @@ declare -A NOTE=(
   [66-claude-profile-restore.sh]="instala o helper; sem ~/.claude-profiles o mapa sai vazio"
   [67-herdr-integrations.sh]="instala hooks de sessão; sem profiles ainda, fecha limpo"
   [68-pidbox.sh]="autocontido, e ainda prova a contenção com --check-hard"
+  [69-herdr-open-files.sh]="copia e liga o plugin de links file:// no herdr"
   [69-herdr-profile-switch.sh]="instala helper e keybinding Codex/Claude no herdr"
   [70-collie.sh]="opt-in; com EZOMAR_AUTOMATED=true ele pula sem perguntar"
   [72-tools-repo.sh]="no-op sem EZOMAR_TOOLS_REPO; com ele, precisa de chave SSH na VM"

@@ -1,0 +1,18 @@
+id = "open-local-files"
+name = "Open local files"
+version = "0.1.0"
+min_herdr_version = "0.9.0"
+platforms = ["linux"]
+
+[[actions]]
+id = "open"
+title = "Open the clicked local file"
+command = ["bash", "open-local-file.sh"]
+
+# Só o que o desktop mostra melhor que o terminal. Código, Markdown e
+# arquivo.html#L12 não casam, e aí o clique segue para o visualizador do agente.
+[[link_handlers]]
+id = "desktop-file"
+title = "Open in the desktop app"
+pattern = '(?i)^file://[^?#]*\.(html?|pdf|png|jpe?g|webp|gif|svg|docx?|xlsx?|pptx?|od[tsp]|mp4|webm|mkv|mov|mp3|wav|m4a|ogg|zip|tar|t?gz|7z|rar)$'
+action = "open"
