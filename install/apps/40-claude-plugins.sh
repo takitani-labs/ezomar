@@ -5,7 +5,7 @@ set -euo pipefail
 #
 # Não são versionados no repositório de dotfiles de propósito: são instalações
 # de terceiro carregando binários, então são refeitas a partir dos marketplaces.
-# O resto do Claude (skills, os perfis, CLAUDE.md, hooks) vem do chezmoi e não é
+# O resto do Claude (skills, os perfis, instruções, hooks) vem do chezmoi e não é
 # tocado aqui.
 #
 # ---------------------------------------------------------------------------

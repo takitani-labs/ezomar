@@ -127,7 +127,7 @@ section "Perfis do Claude (~/.claude-profiles)"
 for p in "$HOME"/.claude-profiles/*/; do
   [ -d "$p" ] || continue
   name="$(basename "$p")"; gaps=()
-  for f in settings.json CLAUDE.md settings.local.json; do
+  for f in settings.json rules/agents.md settings.local.json; do
     [ -e "$p$f" ] && ! managed "$p$f" && gaps+=("$f")
   done
   for l in commands skills projects; do

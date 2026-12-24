@@ -8,7 +8,7 @@ set -euo pipefail
 #
 # Why a tarball at all, when a chezmoi repo already rebuilds the machine:
 # chezmoi carries the durable configuration (skills, profile settings, hooks,
-# CLAUDE.md) and deliberately refuses two kinds of thing. The first is the
+# agent rules) and deliberately refuses two kinds of thing. The first is the
 # Claude Code conversations under ~/.claude/projects, 589 repo slugs and tens of
 # gigabytes rewritten every minute, which would turn every commit of the
 # dotfiles repo into noise. The second is every credential on the machine, from
@@ -382,7 +382,7 @@ done
 # --- a sobreposição com o chezmoi ------------------------------------------------
 #
 # ~/.claude e ~/.claude-profiles são PARCIALMENTE gerenciados: settings.json,
-# CLAUDE.md, hooks/ e as 291 skills são do chezmoi; projects/, .credentials.json
+# rules/, hooks/ e as 291 skills são do chezmoi; projects/, .credentials.json
 # e .claude.json não são de ninguém além deste tarball.
 #
 # Resolving that by hardcoding "chezmoi owns these subpaths" would create the

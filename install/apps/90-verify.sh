@@ -43,8 +43,11 @@ if grep -q "^Host " "$HOME/.ssh/config" 2>/dev/null; then
 else
   bad ".ssh/config ausente ou não decriptado"
 fi
-for f in writing-style.md english-coaching.md context-hygiene.md worktrees-on-disk.md; do
-  [ -f "$HOME/.claude/$f" ] && ok "$f" || bad "$f ausente (CLAUDE.md faz @-include dele)"
+[ -s "$HOME/.config/agents/AGENTS.md" ] && ok "AGENTS.md único dos agentes" || bad ".config/agents/AGENTS.md ausente ou vazio"
+for d in "$HOME/.claude" "$HOME"/.claude-profiles/*; do
+  [ -d "$d" ] || continue
+  [ "$d/rules/agents.md" -ef "$HOME/.config/agents/AGENTS.md" ] || bad "${d/#$HOME/\~}: rules/agents.md não aponta para o AGENTS.md único"
+  [ ! -e "$d/CLAUDE.md" ] || bad "${d/#$HOME/\~}: ainda tem CLAUDE.md (as instruções ficam só no AGENTS.md)"
 done
 
 echo "[ezomar][verify] Claude"

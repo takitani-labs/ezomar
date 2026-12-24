@@ -344,7 +344,9 @@ binário quando necessário e conduz a ordem completa.
 `sudo pacman`, então travam esperando um TTY que não existe numa execução
 automatizada. Depois de logar nos cofres, rode `chezmoi apply` uma vez.
 
-**Configuração do Claude.** Skills, perfis, `CLAUDE.md` e hooks vêm do chezmoi.
+**Configuração do Claude.** Skills, perfis, instruções e hooks vêm do chezmoi.
+As instruções ficam num arquivo só, `~/.config/agents/AGENTS.md`. Cada perfil do
+Claude o lê por um link em `rules/agents.md`, sem nenhum `CLAUDE.md`.
 Só os plugins são reinstalados aqui, porque carregam binário e não fazem sentido
 versionados.
 

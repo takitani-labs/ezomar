@@ -4,8 +4,8 @@ set -euo pipefail
 # Servidores MCP nos outros agentes, além do Claude (que o 42 já cobre):
 #
 # - chrome-devtools (stdio via npx --autoConnect): exigido pela regra global de
-#   navegador (~/.config/agents/AGENTS.md, ~/.claude/browser-cdp.md) para dirigir
-#   o Chrome do dia a dia pelo CDP, nunca Playwright.
+#   navegador (~/.config/agents/AGENTS.md) para dirigir o Chrome
+#   do dia a dia pelo CDP, nunca Playwright.
 # - firefox (stdio via npx): o MCP oficial da Mozilla, num Firefox com perfil só
 #   dos agentes. Os detalhes estão em ../lib/firefox-mcp.sh, que o 42 também usa.
 # - exato (https://mcp.exato.digital/public, Streamable HTTP): MCP público
