@@ -9,11 +9,13 @@ set -euo pipefail
 #   depuração remota em chrome://inspect/#remote-debugging; isso fica no perfil
 #   do Chrome, não aqui.
 # - firefox (github.com/mozilla/firefox-mcp): o equivalente oficial da Mozilla,
-#   num Firefox com perfil só dos agentes. Os detalhes estão em
-#   ../lib/firefox-mcp.sh, que o 65 também usa.
+#   num Firefox com perfil só dos agentes.
 # - exato (https://mcp.exato.digital/public): MCP público oficial da Exato
 #   Digital (central de ajuda, docs da API/OpenAPI, catálogo e FlashCheck CNPJ),
 #   sem login e remoto via Streamable HTTP (não sobe processo local).
+#
+# Os dois primeiros rodam pelo binário instalado, sem npx; o motivo e os comandos
+# estão em ../lib/browser-mcp.sh, que o 65 também usa.
 #
 # Diferente do 40-claude-plugins, este entra também nos perfis que falam com
 # proxy (kimi, codex, gemini...): o MCP não depende do modelo. O registro mora
@@ -25,25 +27,27 @@ say() { echo "[ezomar][claude-mcp] $*"; }
 EXATO_URL="https://mcp.exato.digital/public"
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=../lib/firefox-mcp.sh
-. "$SCRIPT_DIR/../lib/firefox-mcp.sh"
+# shellcheck source=../lib/browser-mcp.sh
+. "$SCRIPT_DIR/../lib/browser-mcp.sh"
 
 if ! command -v claude >/dev/null 2>&1; then
   say "claude ausente; pulando."
   exit 0
 fi
 
-HAVE_NPX=true
-if ! command -v npx >/dev/null 2>&1; then
-  HAVE_NPX=false
-  say "npx ausente; pulando chrome-devtools e firefox (exato HTTP segue normalmente)."
+HAVE_BROWSER_MCP=true
+if ! browser_mcp_install; then
+  HAVE_BROWSER_MCP=false
+  say "npm ausente ou instalação falhou; pulando chrome-devtools e firefox (exato HTTP segue normalmente)." >&2
 fi
 
 HAVE_FIREFOX=false
-if firefox_mcp_prepare; then
-  HAVE_FIREFOX=true
-elif [ "$HAVE_NPX" = true ]; then
-  say "firefox ausente (módulo 00); pulando o MCP dele."
+if [ "$HAVE_BROWSER_MCP" = true ]; then
+  if firefox_mcp_prepare; then
+    HAVE_FIREFOX=true
+  else
+    say "firefox ausente (módulo 00); pulando o MCP dele."
+  fi
 fi
 
 profiles() {
@@ -54,14 +58,23 @@ profiles() {
   done
 }
 
+# Registros feitos antes do binário instalado ainda chamam o npx.
+if [ "$HAVE_BROWSER_MCP" = true ]; then
+  CLAUDE_JSON=("$HOME"/.claude/.claude.json "$HOME"/.claude-profiles/*/.claude.json)
+  python3 "$SCRIPT_DIR/../lib/migrate-npx-mcp.py" chrome-devtools \
+    "${CHROME_MCP_SERVER[@]}" -- "${CLAUDE_JSON[@]}"
+  python3 "$SCRIPT_DIR/../lib/migrate-npx-mcp.py" firefox \
+    "${FIREFOX_MCP_SERVER[@]}" -- "${CLAUDE_JSON[@]}"
+fi
+
 while read -r profile; do
   name="$(basename "$profile")"
-  if [ "$HAVE_NPX" = true ]; then
+  if [ "$HAVE_BROWSER_MCP" = true ]; then
     if CLAUDE_CONFIG_DIR="$profile" claude mcp get chrome-devtools >/dev/null 2>&1; then
       say "$name: chrome-devtools já registrado."
     else
       CLAUDE_CONFIG_DIR="$profile" claude mcp add -s user chrome-devtools -- \
-        npx -y chrome-devtools-mcp@latest --autoConnect >/dev/null
+        "${CHROME_MCP_SERVER[@]}" >/dev/null
       say "$name: chrome-devtools registrado."
     fi
   fi

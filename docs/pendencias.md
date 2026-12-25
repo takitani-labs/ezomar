@@ -129,9 +129,7 @@ aposentada no inventário do repositório home-infra.
 Os skills do Matt Pocock saíram. Candidatos a sair também:
 
 - `synced`: pasta vazia em `~/.claude/skills`.
-- `implement-with-triad`: foi feito para os tickets do fluxo do Matt.
-- `frontend-design`, `impeccable` e `taste` fazem coisas parecidas.
-- `writing-rules`: só serve com o hookify.
+- `frontend-design` e `impeccable` fazem coisas parecidas.
 
 ## Miudezas
 

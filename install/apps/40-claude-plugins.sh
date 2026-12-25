@@ -50,21 +50,12 @@ MARKETPLACES=(
   anthropics/claude-plugins-official
   anthropics/claude-code
   openai/codex-plugin-cc
-  microsoft/Webwright
   typesafe-ai/skills
 )
 
 PLUGINS=(
   codex@openai-codex
-  cuawright@cuawright
   feature-dev@claude-plugins-official
-  frontend-design@claude-plugins-official
-  playwright@claude-plugins-official
-  csharp-lsp@claude-plugins-official
-  typescript-lsp@claude-plugins-official
-  pyright-lsp@claude-plugins-official
-  gopls-lsp@claude-plugins-official
-  rust-analyzer-lsp@claude-plugins-official
   typesafe@typesafe-ai
 )
 

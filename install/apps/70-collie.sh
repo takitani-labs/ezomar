@@ -126,6 +126,13 @@ fi
 herdr plugin link "$COLLIE_REPO_DIR"
 bash "$COLLIE_REPO_DIR/scripts/collie-ctl.sh" build
 
+# Todo update do Collie instala o skill collie-walky-talky em cada agente. O
+# uninstall anota a recusa, e os updates seguintes a respeitam.
+if command -v collie >/dev/null 2>&1; then
+  collie skill uninstall all >/dev/null 2>&1 \
+    || echo "[ezomar][collie] Não deu para recusar o skill dele; confira com: collie skill status"
+fi
+
 CONFIG_DIR="$HOME/.config/herdr/plugins/config/$PLUGIN_ID"
 echo "[ezomar][collie] Instalado, mas não iniciado. Passos manuais:"
 echo "  1) Crie $CONFIG_DIR/.env (0600) com COLLIE_TRUSTED_USER e COLLIE_PUBLIC_HOSTS."

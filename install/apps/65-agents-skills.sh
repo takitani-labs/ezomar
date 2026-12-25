@@ -15,6 +15,9 @@ set -euo pipefail
 #
 #   ezomar-sync-skills              reaplica o espelhamento
 #   ezomar-sync-skills --dry-run    mostra o que mudaria sem tocar no disco
+#
+# O ezomar-unused-skills faz o contrário: tira os skills de sistema (Omarchy,
+# superwhisper) que ninguém usa, agora e depois de cada update do Omarchy.
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 TPL="$SCRIPT_DIR/../templates/agents-skills"
@@ -23,7 +26,7 @@ CONF_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/ezomar"
 
 say() { echo "[ezomar][agents-skills] $*"; }
 
-for file in ezomar-sync-skills agents-skills.list; do
+for file in ezomar-sync-skills ezomar-unused-skills agents-skills.list; do
   if [ ! -f "$TPL/$file" ]; then
     say "Template ausente: $TPL/$file" >&2
     exit 1
@@ -58,3 +61,9 @@ install_config() {
 
 install_config agents-skills.list
 "$BIN_DIR/ezomar-sync-skills"
+
+"$TPL/ezomar-unused-skills"
+if [ -d "$HOME/.config/omarchy/hooks" ]; then
+  install -D -m 0755 "$TPL/ezomar-unused-skills" \
+    "$HOME/.config/omarchy/hooks/post-update.d/21-ezomar-unused-skills"
+fi

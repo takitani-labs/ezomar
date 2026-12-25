@@ -3,14 +3,17 @@ set -euo pipefail
 
 # Servidores MCP nos outros agentes, além do Claude (que o 42 já cobre):
 #
-# - chrome-devtools (stdio via npx --autoConnect): exigido pela regra global de
+# - chrome-devtools (stdio, --autoConnect): exigido pela regra global de
 #   navegador (~/.config/agents/AGENTS.md) para dirigir o Chrome
 #   do dia a dia pelo CDP, nunca Playwright.
-# - firefox (stdio via npx): o MCP oficial da Mozilla, num Firefox com perfil só
-#   dos agentes. Os detalhes estão em ../lib/firefox-mcp.sh, que o 42 também usa.
+# - firefox (stdio): o MCP oficial da Mozilla, num Firefox com perfil só dos
+#   agentes.
 # - exato (https://mcp.exato.digital/public, Streamable HTTP): MCP público
 #   oficial da Exato Digital (docs, OpenAPI, catálogo e FlashCheck CNPJ), sem
 #   login e sem processo local.
+#
+# Os dois primeiros rodam pelo binário instalado, sem npx; o motivo e os comandos
+# estão em ../lib/browser-mcp.sh, que o 42 também usa.
 #
 # Cada CLI guarda o registro num lugar e num formato próprios, e quase todas têm
 # um `mcp add` que escreve no lugar certo. Aqui só conferimos antes se já existe,
@@ -30,17 +33,16 @@ export PATH="$HOME/.local/bin:$HOME/.local/share/mise/shims:$HOME/.npm-global/bi
 say() { echo "[ezomar][agents-mcp] $*"; }
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-# shellcheck source=../lib/firefox-mcp.sh
-. "$SCRIPT_DIR/../lib/firefox-mcp.sh"
+# shellcheck source=../lib/browser-mcp.sh
+. "$SCRIPT_DIR/../lib/browser-mcp.sh"
 
-CHROME_SERVER=(npx -y chrome-devtools-mcp@latest --autoConnect)
 EXATO_NAME=exato
 EXATO_URL="https://mcp.exato.digital/public"
 
 # Os servidores que sobem processo local. Cada CLI percorre a lista; o exato, que
 # é HTTP, vem separado porque o `add` dele tem outra forma.
 LOCAL_SERVERS=()
-if command -v npx >/dev/null 2>&1; then
+if browser_mcp_install; then
   LOCAL_SERVERS+=(chrome-devtools)
   if firefox_mcp_prepare; then
     LOCAL_SERVERS+=(firefox)
@@ -48,18 +50,30 @@ if command -v npx >/dev/null 2>&1; then
     say "firefox ausente (módulo 00); pulando o MCP dele."
   fi
 else
-  say "npx ausente; pulando chrome-devtools e firefox ($EXATO_NAME HTTP segue normalmente)."
+  say "npm ausente ou instalação falhou; pulando chrome-devtools e firefox ($EXATO_NAME HTTP segue normalmente)." >&2
 fi
 
 # Põe em SERVER o comando do servidor $1.
 load_server() {
   case "$1" in
-    chrome-devtools) SERVER=("${CHROME_SERVER[@]}") ;;
+    chrome-devtools) SERVER=("${CHROME_MCP_SERVER[@]}") ;;
     firefox) SERVER=("${FIREFOX_MCP_SERVER[@]}") ;;
   esac
 }
 
 FAILED=()
+
+# Registros feitos antes do binário instalado ainda chamam o npx.
+for NAME in "${LOCAL_SERVERS[@]}"; do
+  load_server "$NAME"
+  python3 "$SCRIPT_DIR/../lib/migrate-npx-mcp.py" "$NAME" "${SERVER[@]}" -- \
+    "$HOME"/.codex-profiles/*/config.toml "$HOME/.grok/config.toml" \
+    "$HOME/.gemini/settings.json" "$HOME/.gemini/config/mcp_config.json" \
+    "$HOME/.pi/agent/mcp.json" "$HOME/.copilot/mcp-config.json" \
+    "$HOME/.kimi-code/mcp.json" "$HOME"/.kimi-code-profiles/*/mcp.json \
+    "$HOME/.config/opencode/opencode.json" "$HOME/.config/muse/settings.json" \
+    || FAILED+=("migração do npx [$NAME]")
+done
 
 # O número 65 é de propósito: o gemini (58), as contas do kimi (59, 64) e o
 # config.toml dos perfis do codex (64) precisam existir antes. CLI ausente
@@ -130,8 +144,8 @@ if have gemini; then
   fi
 fi
 
-# Antigravity (agy): grava em ~/.gemini/config/mcp_config.json; -- garante que
-# -y e --autoConnect cheguem ao npx em vez de serem lidos como flags do `add`.
+# Antigravity (agy): grava em ~/.gemini/config/mcp_config.json; -- garante que as
+# flags cheguem ao servidor em vez de serem lidas como flags do `add`.
 if have agy; then
   for NAME in "${LOCAL_SERVERS[@]}"; do
     load_server "$NAME"
@@ -148,7 +162,8 @@ if have agy; then
   fi
 fi
 
-# Grok: o `add` também atualiza, mas o -- é obrigatório para o -y chegar ao npx.
+# Grok: o `add` também atualiza, mas o -- é obrigatório para as flags chegarem ao
+# servidor.
 if have grok; then
   for NAME in "${LOCAL_SERVERS[@]}"; do
     load_server "$NAME"
@@ -251,8 +266,8 @@ for home in "$HOME/.kimi-code" "$HOME"/.kimi-code-profiles/*/; do
     else
       [ -s "$file" ] || echo '{}' >"$file"
       tmp="$(mktemp "$file.XXXXXX")"
-      # Os argumentos vão como array JSON: passados soltos, o -y do npx seria lido
-      # como opção do jq.
+      # Os argumentos vão como array JSON: passados soltos, o --autoConnect seria
+      # lido como opção do jq.
       args_json="$(printf '%s\n' "${SERVER[@]:1}" | jq -R . | jq -s .)"
       if jq --arg n "$NAME" --arg cmd "${SERVER[0]}" --argjson args "$args_json" \
           '.mcpServers[$n] = {command: $cmd, args: $args}' "$file" >"$tmp"; then

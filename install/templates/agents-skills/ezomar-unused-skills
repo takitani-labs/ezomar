@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Tira dos agentes os skills de sistema que esta máquina não usa.
+#
+# O Omarchy religa todos os skills dele em cada agente (omarchy-agent-skills-link)
+# quando uma migração do update pede, e o superwhisper traz o seu no pacote. O
+# módulo 65-agents-skills.sh roda isto na instalação e deixa como hook de
+# post-update, que o Omarchy chama depois das migrações.
+#
+# Só remove link para esses pacotes. Uma pasta ou um link seu com o mesmo nome
+# fica onde está.
+
+UNUSED=(omarchy-contribute omarchy-make-app omarchy-make-game omarchy-make-plugin
+  omarchy-make-theme superwhisper)
+
+for dir in "$HOME"/.claude/skills "$HOME"/.agents/skills "$HOME"/.codex-profiles/*/skills \
+  "$HOME"/.pi/agent/skills "$HOME"/.gemini/skills "$HOME"/.gemini/config/skills; do
+  for name in "${UNUSED[@]}"; do
+    link="$dir/$name"
+    [ -L "$link" ] || continue
+    case "$(readlink "$link")" in
+      */default/agents/skills/"$name" | /opt/superwhisper/*)
+        rm -- "$link"
+        echo "[ezomar][agents-skills] $name removido de $dir."
+        ;;
+    esac
+  done
+done
