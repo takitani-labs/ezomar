@@ -15,7 +15,8 @@ UNUSED=(omarchy-contribute omarchy-make-app omarchy-make-game omarchy-make-plugi
   omarchy-make-theme superwhisper)
 
 for dir in "$HOME"/.claude/skills "$HOME"/.agents/skills "$HOME"/.codex-profiles/*/skills \
-  "$HOME"/.pi/agent/skills "$HOME"/.gemini/skills "$HOME"/.gemini/config/skills; do
+  "$HOME"/.pi/agent/skills "$HOME"/.gemini/skills "$HOME"/.gemini/config/skills \
+  "$HOME"/.hermes/skills; do
   for name in "${UNUSED[@]}"; do
     link="$dir/$name"
     [ -L "$link" ] || continue

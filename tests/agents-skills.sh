@@ -126,4 +126,18 @@ printf 'brand-validate\n' >"$H/.config/ezomar/agents-skills.list"
 HOME="$H" XDG_CONFIG_HOME="$H/.config" bash "$MOD" >/dev/null
 [ "$(cat "$H/.config/ezomar/agents-skills.list")" = "brand-validate" ] || fail "5: sobrescreveu edição local da lista"
 
+# 6. Skills de sistema sem uso saem, e só os links do pacote; o hook fica instalado
+mkdir -p "$H/.config/omarchy/hooks" "$H/.agents/skills/omarchy-make-game"
+ln -s /usr/share/omarchy/default/agents/skills/omarchy-make-app "$H/.claude/skills/omarchy-make-app"
+ln -s /usr/share/omarchy/default/agents/skills/omarchy "$H/.claude/skills/omarchy"
+ln -s /opt/superwhisper/assets/agent-skill/superwhisper "$H/.pi/agent/skills/superwhisper"
+ln -s "$H/meu-skill" "$H/.gemini/skills/omarchy-contribute"
+HOME="$H" XDG_CONFIG_HOME="$H/.config" bash "$MOD" >/dev/null
+[ ! -L "$H/.claude/skills/omarchy-make-app" ] || fail "6: link do Omarchy sem uso ficou"
+[ ! -L "$H/.pi/agent/skills/superwhisper" ] || fail "6: link do superwhisper ficou"
+[ -L "$H/.claude/skills/omarchy" ] || fail "6: tirou um skill em uso"
+[ -d "$H/.agents/skills/omarchy-make-game" ] || fail "6: tirou uma pasta do usuário"
+[ -L "$H/.gemini/skills/omarchy-contribute" ] || fail "6: tirou um link do usuário"
+[ -x "$H/.config/omarchy/hooks/post-update.d/21-ezomar-unused-skills" ] || fail "6: hook ausente"
+
 echo "OK: 65-agents-skills.sh"
