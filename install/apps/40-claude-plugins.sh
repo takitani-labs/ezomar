@@ -50,13 +50,10 @@ MARKETPLACES=(
   anthropics/claude-plugins-official
   anthropics/claude-code
   openai/codex-plugin-cc
-  typesafe-ai/skills
 )
 
 PLUGINS=(
   codex@openai-codex
-  feature-dev@claude-plugins-official
-  typesafe@typesafe-ai
 )
 
 # Um perfil de verdade é o que fala com a Anthropic. Quem tem base URL própria

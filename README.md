@@ -116,7 +116,7 @@ Rodam em ordem de nome, e a numeração importa.
 | `25-linger.sh` | liga o linger do usuário, para as units de usuário (borgmatic, ollama, herdr, timers) subirem no boot sem login |
 | `30-chezmoi.sh` | instala o chezmoi e aplica os dotfiles |
 | `35-shell.sh` | `chsh` para zsh, depois do chezmoi ter entregue o `.zshrc` |
-| `40-claude-plugins.sh` | marketplaces e os plugins do Claude Code (`codex`, `feature-dev` e `typesafe`) |
+| `40-claude-plugins.sh` | marketplaces e o plugin `codex` do Claude Code, em todos os perfis de conta |
 | `42-claude-mcp.sh` | registra em todos os perfis do Claude os MCPs `chrome-devtools` (o Chrome do dia a dia), `firefox` (o oficial da Mozilla, num Firefox com perfil só dos agentes em `~/.mozilla/firefox/firefox-mcp`, uma sessão por vez) e `exato`; os dois de navegador rodam pelo binário em `~/.npm-global`, atualizado por um hook de post-update do Omarchy |
 | `45-webapps.sh` | remove os web apps que o Omarchy instala e esta máquina não usa |
 | `48-ff.sh` | instala o `ff`, busca de arquivos estilo Everything (plocate + fd ao vivo + fzf), no Super+Shift+Espaço |
